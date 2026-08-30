@@ -160,6 +160,10 @@ func ProvideBatchImageHandler(
 	return h
 }
 
+func ProvideOpenAIAutoProvisionHandler(svc *service.OpenAIAutoProvisionService) *OpenAIAutoProvisionHandler {
+	return NewOpenAIAutoProvisionHandler(svc)
+}
+
 // ProvideSystemHandler creates admin.SystemHandler with UpdateService
 func ProvideSystemHandler(updateService *service.UpdateService, lockService *service.SystemOperationLockService) *admin.SystemHandler {
 	return admin.NewSystemHandler(updateService, lockService)
@@ -208,6 +212,7 @@ func ProvideHandlers(
 	modelPlazaHandler *ModelPlazaHandler,
 	asyncImageHandler *AsyncImageHandler,
 	batchImageHandler *BatchImageHandler,
+	autoProvisionHandler *OpenAIAutoProvisionHandler,
 	_ *service.IdempotencyCoordinator,
 	_ *service.IdempotencyCleanupService,
 	_ *service.OpenAIQuotaAutoResetService,
@@ -237,6 +242,7 @@ func ProvideHandlers(
 		ModelPlaza:       modelPlazaHandler,
 		AsyncImage:       asyncImageHandler,
 		BatchImage:       batchImageHandler,
+		OpenAIAutoProvision: autoProvisionHandler,
 	}
 }
 
@@ -266,6 +272,7 @@ var ProviderSet = wire.NewSet(
 	NewModelPlazaHandler,
 	NewAsyncImageHandler,
 	ProvideBatchImageHandler,
+	ProvideOpenAIAutoProvisionHandler,
 
 	// Admin handlers
 	admin.NewDashboardHandler,
