@@ -113,7 +113,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	paymentConfigService := service.ProvidePaymentConfigService(client, settingRepository, encryptionKey)
 	notificationEmailService := service.NewNotificationEmailService(settingRepository, emailService)
 	paymentService := service.ProvidePaymentService(client, registry, defaultLoadBalancer, redeemService, subscriptionService, paymentConfigService, userRepository, groupRepository, affiliateService, notificationEmailService, telegramNotifyService)
-	botSalesFulfillmentService := service.NewBotSalesFulfillmentService(client, userRepository, userDeviceRepository, vClawClaimService, paymentService)
+	botSalesFulfillmentService := service.NewBotSalesFulfillmentService(client, userRepository, userDeviceRepository, vClawClaimService, paymentService, apiKeyService)
 	botSalesHandler := handler.NewBotSalesHandler(botSalesFulfillmentService)
 	userHandler := handler.NewUserHandler(userService, authService, emailService, emailCache, affiliateService, serviceUserPlatformQuotaRepository)
 	mcpoAuthHandler := handler.NewMCPOAuthHandler(mcpoAuthService, totpService, userService, settingService, configConfig)
