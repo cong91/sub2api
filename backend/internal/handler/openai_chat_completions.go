@@ -330,8 +330,12 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			forwardBody = openAIModelMappedBody(poolPolicyBody, attemptPolicy.Mapping.Mapped, attemptPolicy.Mapping.MappedModel, h.gatewayService.ReplaceModelInBody)
 		}
 		writerSizeBeforeForward := service.OpenAICompactKeepaliveAdjustedWrittenSize(c)
+		captureWriter, originalWriter := beginDatasetCapture(c)
 		result, err := func() (*service.OpenAIForwardResult, error) {
 			defer func() {
+				if captureWriter != nil {
+					c.Writer = originalWriter
+				}
 				if accountReleaseFunc != nil {
 					accountReleaseFunc()
 				}
@@ -344,6 +348,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			}
 			return h.gatewayService.ForwardAsChatCompletions(forwardCtx, c, account, forwardBody, promptCacheKey, "")
 		}()
+		captureOpenAIChatCompletionResult(body, result, err, captureWriter)
 		var cyberBlockBodyChat []byte
 		if service.GetOpsCyberPolicy(c) != nil {
 			cyberBlockBodyChat = body
