@@ -1645,6 +1645,11 @@ func filterSchedulerCredentials(credentials map[string]any) map[string]any {
 	}
 	// Candidate-list admission evaluates the account override before hydrating
 	// the full account. Dropping it silently falls back to the platform threshold.
+	// openai_capabilities must survive the projection: candidate filtering runs
+	// Account.Supports[OI]EndpointCapability (e.g. the Seedance video gate) on
+	// this trimmed view; without the key every capability-gated API-key account
+	// is silently rejected as capability_mismatch ("单独测账号能通、走网关
+	// 报 no available accounts").
 	keys := []string{"model_mapping", "compact_model_mapping", "api_key", "project_id", "oauth_type", "plan_type", "account_scheduling_threshold",
 		// OpenAI OAuth video_read 候选过滤按 SupportsOpenAIEndpointCapability 校验
 		// GetChatGPTAccountID() 非空；缺失 chatgpt_account_id 会导致快照态下全部直连
