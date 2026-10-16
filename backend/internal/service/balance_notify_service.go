@@ -47,7 +47,11 @@ type BalanceNotifyService struct {
 	notificationEmailService *NotificationEmailService
 	usageNotifications       *usageNotificationWorker
 	telegramNotifySvc        *TelegramNotifyService
+	userAttributeSvc         *UserAttributeService
+	idempotencySvc           *IdempotencyCoordinator
 }
+
+const customerTelegramChatIDAttributeKey = "telegram_chat_id"
 
 // NewBalanceNotifyService creates a new BalanceNotifyService.
 func NewBalanceNotifyService(emailService *EmailService, settingRepo SettingRepository, accountRepo AccountQuotaReader) *BalanceNotifyService {
@@ -67,6 +71,35 @@ func (s *BalanceNotifyService) SetTelegramNotifyService(svc *TelegramNotifyServi
 	s.telegramNotifySvc = svc
 }
 
+func (s *BalanceNotifyService) SetUserAttributeService(svc *UserAttributeService) {
+	s.userAttributeSvc = svc
+}
+
+func (s *BalanceNotifyService) SetIdempotencyService(svc *IdempotencyCoordinator) {
+	s.idempotencySvc = svc
+}
+
+// resolveCustomerTelegramChatID is kept pure so recipient selection can be
+// tested without a database. It only accepts the explicitly named attribute.
+func resolveCustomerTelegramChatID(values []UserAttributeValue, definitions []UserAttributeDefinition) string {
+	var attributeID int64
+	for _, definition := range definitions {
+		if definition.Key == customerTelegramChatIDAttributeKey {
+			attributeID = definition.ID
+			break
+		}
+	}
+	if attributeID == 0 {
+		return ""
+	}
+	for _, value := range values {
+		if value.AttributeID == attributeID {
+			return strings.TrimSpace(value.Value)
+		}
+	}
+	return ""
+}
+
 // resolveBalanceThreshold returns the effective balance threshold.
 // For percentage type, it computes threshold = totalRecharged * percentage / 100.
 func resolveBalanceThreshold(threshold float64, thresholdType string, totalRecharged float64) float64 {
@@ -79,21 +112,31 @@ func resolveBalanceThreshold(threshold float64, thresholdType string, totalRecha
 // CheckBalanceAfterDeduction checks if balance crossed below threshold after deduction.
 // Notification is sent only on first crossing: oldBalance >= threshold && newBalance < threshold.
 func (s *BalanceNotifyService) CheckBalanceAfterDeduction(ctx context.Context, user *User, oldBalance, cost float64) {
-	s.CheckBalanceAfterDeductionWithKey(ctx, user, oldBalance, cost, "")
+	s.checkBalanceAfterDeduction(ctx, user, oldBalance, cost, "", "")
 }
 
-// CheckBalanceAfterDeductionWithKey is CheckBalanceAfterDeduction with the
-// committed deduction identity. The identity scopes the delivery dedup key, so
-// a later deduction that crosses the threshold again alerts even on the same
-// UTC day, while a replay of the same deduction stays deduplicated.
+// CheckBalanceAfterDeductionWithKey preserves the upstream per-deduction email key.
 func (s *BalanceNotifyService) CheckBalanceAfterDeductionWithKey(ctx context.Context, user *User, oldBalance, cost float64, deductionKey string) {
 	s.checkBalanceTransitionWithKey(ctx, user, oldBalance, oldBalance-cost, deductionKey)
 }
 
-// checkBalanceTransitionWithKey alerts when the balance moved from at-or-above
-// the threshold to below it. Usage billing passes the committed post-deduction
-// balance directly, so no float re-derivation can shift either side.
+// CheckBalanceAfterDeductionWithEvent uses the event ID for Telegram retry deduplication.
+func (s *BalanceNotifyService) CheckBalanceAfterDeductionWithEvent(ctx context.Context, user *User, oldBalance, cost float64, eventID string) {
+	s.checkBalanceAfterDeduction(ctx, user, oldBalance, cost, eventID, eventID)
+}
+
+func (s *BalanceNotifyService) checkBalanceAfterDeduction(ctx context.Context, user *User, oldBalance, cost float64, deductionKey, eventID string) {
+	s.checkBalanceTransition(ctx, user, oldBalance, oldBalance-cost, deductionKey, eventID)
+}
+
 func (s *BalanceNotifyService) checkBalanceTransitionWithKey(ctx context.Context, user *User, oldBalance, newBalance float64, deductionKey string) {
+	s.checkBalanceTransition(ctx, user, oldBalance, newBalance, deductionKey, deductionKey)
+}
+
+// checkBalanceTransition alerts when the balance moved from at-or-above the
+// threshold to below it. Usage billing passes the committed post-deduction
+// balance directly, while email and Telegram retain their own dedup identities.
+func (s *BalanceNotifyService) checkBalanceTransition(ctx context.Context, user *User, oldBalance, newBalance float64, deductionKey, eventID string) {
 	if !s.canNotifyBalance(user) {
 		return
 	}
@@ -104,7 +147,7 @@ func (s *BalanceNotifyService) checkBalanceTransitionWithKey(ctx context.Context
 	if !crossedDownward(oldBalance, newBalance, effectiveThreshold) {
 		return
 	}
-	s.dispatchBalanceLowEmail(ctx, user, newBalance, effectiveThreshold, rechargeURL, deductionKey)
+	s.dispatchBalanceLowNotifications(ctx, user, newBalance, effectiveThreshold, rechargeURL, deductionKey, eventID)
 }
 
 // balanceNotifyDeductionKey identifies one committed deduction. The billing
@@ -117,9 +160,7 @@ func balanceNotifyDeductionKey(apiKeyID int64, requestID string) string {
 	return strconv.FormatInt(apiKeyID, 10) + ":" + requestID
 }
 
-// balanceLowReminderKey scopes the balance-low delivery dedup. A deduction key
-// gives every newly committed crossing its own stable reminder key; callers
-// without one keep the historical per-UTC-day behavior.
+// balanceLowReminderKey scopes email dedup to the deduction when available.
 func balanceLowReminderKey(deductionKey string) string {
 	deductionKey = strings.TrimSpace(deductionKey)
 	if deductionKey == "" {
@@ -129,9 +170,17 @@ func balanceLowReminderKey(deductionKey string) string {
 	return "deduction:" + hex.EncodeToString(sum[:])
 }
 
+func customerBalanceNotificationIdempotencyKey(userID int64, eventID string, newBalance, threshold float64) string {
+	if eventID = strings.TrimSpace(eventID); eventID != "" {
+		return fmt.Sprintf("user:%d:event:%s", userID, HashIdempotencyKey(eventID))
+	}
+	fallback := fmt.Sprintf("%.8f:%.8f", newBalance, threshold)
+	return fmt.Sprintf("user:%d:balance:%s", userID, HashIdempotencyKey(fallback))
+}
+
 // canNotifyBalance checks nil guards and user-level toggle.
 func (s *BalanceNotifyService) canNotifyBalance(user *User) bool {
-	if user == nil || s.emailService == nil || s.settingRepo == nil {
+	if user == nil || s.settingRepo == nil {
 		return false
 	}
 	return user.BalanceNotifyEnabled
@@ -163,16 +212,80 @@ func crossedDownward(oldV, newV, threshold float64) bool {
 	return oldV >= threshold && newV < threshold
 }
 
-// dispatchBalanceLowEmail sends within the bounded notification task.
-func (s *BalanceNotifyService) dispatchBalanceLowEmail(ctx context.Context, user *User, newBalance, threshold float64, rechargeURL, deductionKey string) {
+// dispatchBalanceLowNotifications sends email within the bounded notification task
+// and dispatches customer Telegram alerts separately.
+func (s *BalanceNotifyService) dispatchBalanceLowNotifications(ctx context.Context, user *User, newBalance, threshold float64, rechargeURL, deductionKey, eventID string) {
 	siteName := s.getSiteName(ctx)
 	recipients := s.collectBalanceNotifyRecipients(user)
 	slog.Info("CheckBalanceAfterDeduction: sending notification",
 		"user_id", user.ID, "recipients", recipients, "new_balance", newBalance, "threshold", threshold)
-	s.sendBalanceLowEmails(ctx, recipients, user.ID, user.Username, user.Email, newBalance, threshold, siteName, rechargeURL, deductionKey)
-	if s.telegramNotifySvc != nil {
-		go s.telegramNotifySvc.NotifyBalanceLow(context.Background(), user.Email, newBalance, threshold)
+	if s.emailService != nil || s.notificationEmailService != nil {
+		s.sendBalanceLowEmails(ctx, recipients, user.ID, user.Username, user.Email, newBalance, threshold, siteName, rechargeURL, deductionKey)
 	}
+
+	s.dispatchCustomerTelegramBalanceNotification(ctx, user, newBalance, threshold, eventID, false)
+}
+
+func (s *BalanceNotifyService) RetryCustomerTelegramBalanceNotification(ctx context.Context, user *User, eventID string) {
+	if !s.canNotifyBalance(user) {
+		return
+	}
+	threshold, _, ok := s.resolveUserEffectiveThreshold(ctx, user)
+	if !ok {
+		return
+	}
+	s.dispatchCustomerTelegramBalanceNotification(ctx, user, user.Balance, threshold, eventID, true)
+}
+
+func (s *BalanceNotifyService) dispatchCustomerTelegramBalanceNotification(ctx context.Context, user *User, balance, threshold float64, eventID string, retryExisting bool) {
+	if s.telegramNotifySvc == nil || s.userAttributeSvc == nil || s.idempotencySvc == nil {
+		return
+	}
+	if !s.telegramNotifySvc.isEnabled(ctx, SettingTelegramNotifyCustomerBalance) {
+		return
+	}
+	chatID, err := s.userAttributeSvc.GetUserAttributeValueByKey(ctx, user.ID, customerTelegramChatIDAttributeKey)
+	if err != nil {
+		slog.Warn("customer telegram recipient lookup failed", "user_id", user.ID, "error", err)
+		return
+	}
+	if strings.TrimSpace(chatID) == "" {
+		// Never fall back to the admin recipient: a missing customer mapping is
+		// an explicit delivery skip, not permission to cross notification lanes.
+		slog.Info("customer telegram balance notification skipped: no chat mapping", "user_id", user.ID)
+		return
+	}
+
+	key := customerBalanceNotificationIdempotencyKey(user.ID, eventID, balance, threshold)
+	opts := IdempotencyExecuteOptions{
+		Scope:            "telegram_customer_balance_notification",
+		ActorScope:       fmt.Sprintf("user:%d", user.ID),
+		Method:           "POST",
+		Route:            "telegram/customer/balance-low",
+		IdempotencyKey:   key,
+		Payload:          map[string]any{"chat_id": chatID, "event_id": eventID},
+		TTL:              24 * time.Hour,
+		RequireKey:       true,
+		ExecutionTimeout: 35 * time.Second,
+	}
+	deliver := func(deliveryCtx context.Context) (any, error) {
+		if err := s.telegramNotifySvc.NotifyBalanceLow(deliveryCtx, chatID, user.Email, balance, threshold); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}
+
+	go func() {
+		var err error
+		if retryExisting {
+			_, err = s.idempotencySvc.ExecuteExisting(context.Background(), opts, deliver)
+		} else {
+			_, err = s.idempotencySvc.Execute(context.Background(), opts, deliver)
+		}
+		if err != nil {
+			slog.Warn("customer telegram balance notification dedupe/delivery failed", "user_id", user.ID, "error", err)
+		}
+	}()
 }
 
 // quotaDim describes one quota dimension for notification checking.
