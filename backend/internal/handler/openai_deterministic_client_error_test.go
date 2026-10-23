@@ -78,7 +78,7 @@ func TestOpsErrorLoggerMiddleware_OpenAINonStreamingSSEDeterministic400Attribute
 	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 
 	router := gin.New()
-	router.Use(OpsErrorLoggerMiddleware(ops))
+	router.Use(OpsErrorLoggerMiddleware(ops, nil))
 	router.POST("/v1/responses", func(c *gin.Context) {
 		// Prior failover upstream error context must not override request-scoped client attribution.
 		service.SetOpsUpstreamError(c, http.StatusUnauthorized, "token_revoked", "")
@@ -135,7 +135,7 @@ func TestOpsErrorLoggerMiddleware_OpenAIStreamingDeterministic400CodeOnlyAttribu
 	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 
 	router := gin.New()
-	router.Use(OpsErrorLoggerMiddleware(ops))
+	router.Use(OpsErrorLoggerMiddleware(ops, nil))
 	router.POST("/v1/responses", func(c *gin.Context) {
 		account := &service.Account{
 			ID:          14306,
