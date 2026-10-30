@@ -1,10 +1,15 @@
 package service
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
+
+	"github.com/gin-gonic/gin"
 )
 
 const (
@@ -47,7 +52,7 @@ func newOpenAIUpstreamStreamReadError(err error) error {
 // shouldClassifyOpenAIUpstreamStreamReadError excludes cancellation and
 // response-size enforcement from upstream retry.
 func shouldClassifyOpenAIUpstreamStreamReadError(err error, contexts ...context.Context) bool {
-	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrUpstreamResponseBodyTooLarge) || errors.Is(err, bufio.ErrTooLong) {
 		return false
 	}
 	for _, ctx := range contexts {
@@ -56,6 +61,37 @@ func shouldClassifyOpenAIUpstreamStreamReadError(err error, contexts ...context.
 		}
 	}
 	return true
+}
+
+func (s *OpenAIGatewayService) newOpenAIUpstreamReadFailoverError(
+	c *gin.Context,
+	account *Account,
+	err error,
+	responseHeaders http.Header,
+) *UpstreamFailoverError {
+	if account == nil {
+		return nil
+	}
+	var requestCtx context.Context
+	if c != nil && c.Request != nil {
+		requestCtx = c.Request.Context()
+	}
+	if !shouldClassifyOpenAIUpstreamStreamReadError(err, requestCtx) {
+		return nil
+	}
+	code, message := classifyOpenAIUpstreamStreamReadError(err)
+	payload, _ := json.Marshal(gin.H{"error": gin.H{"type": "upstream_error", "code": code, "message": message}})
+	failoverErr := s.newOpenAIStreamFailoverError(
+		c,
+		account,
+		false,
+		responseHeaders.Get("x-request-id"),
+		nil,
+		message,
+		responseHeaders,
+	)
+	failoverErr.ResponseBody = payload
+	return failoverErr
 }
 
 // OpenAIUpstreamStreamReadErrorDetails returns the stable, sanitized client

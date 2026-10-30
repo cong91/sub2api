@@ -1323,6 +1323,11 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			if clientDisconnected || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return resultWithUsage(), fmt.Errorf("stream usage incomplete: %w", err)
 			}
+			if !openAIStreamClientOutputStarted(c, clientOutputStarted) {
+				if failoverErr := s.newOpenAIUpstreamReadFailoverError(c, account, err, resp.Header); failoverErr != nil {
+					return resultWithUsage(), failoverErr
+				}
+			}
 			return resultWithUsage(), newOpenAIUpstreamStreamReadError(err)
 		}
 		if frame, ok := parser.Finish(); ok {
@@ -1405,6 +1410,11 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 				handleScanErr(ev.err)
 				if clientDisconnected || errors.Is(ev.err, context.Canceled) || errors.Is(ev.err, context.DeadlineExceeded) {
 					return resultWithUsage(), fmt.Errorf("stream usage incomplete: %w", ev.err)
+				}
+				if !openAIStreamClientOutputStarted(c, clientOutputStarted) {
+					if failoverErr := s.newOpenAIUpstreamReadFailoverError(c, account, ev.err, resp.Header); failoverErr != nil {
+						return resultWithUsage(), failoverErr
+					}
 				}
 				return resultWithUsage(), newOpenAIUpstreamStreamReadError(ev.err)
 			}
