@@ -276,7 +276,9 @@ func (s *GatewayService) ForwardAsResponses(
 				}
 				return result, fmt.Errorf("claude safeguard: %s", msg)
 			}
-			return nil, s.sseStreamErrorEventFailover(ctx, c, account, resp, sseErr.RawData, mappedModel, c.Writer.Size() != writerSizeBeforeStream)
+			failover := s.sseStreamErrorEventFailover(ctx, c, account, resp, sseErr.RawData, mappedModel, c.Writer.Size() != writerSizeBeforeStream)
+			failover.ResponseHeaders = resp.Header.Clone()
+			return nil, failover
 		case errors.Is(handleErr, errAnthropicNativeStreamIdle) && s.rateLimitService != nil:
 			s.rateLimitService.HandleStreamTimeout(ctx, account, originalModel)
 		}
@@ -699,8 +701,8 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 ) (*ForwardResult, error) {
 	observer := beginUpstreamResponseModelObservation(c)
 	requestID := resp.Header.Get("x-request-id")
+	originalHeaders := c.Writer.Header().Clone()
 
-	headersBeforeStream := c.Writer.Header().Clone()
 	if s.responseHeaderFilter != nil {
 		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	}
@@ -807,15 +809,11 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 			if stream.readErr != nil && !errors.Is(stream.readErr, errAnthropicNativeStreamIdle) &&
 				c.Writer.Size() == writerSizeBeforeStream {
 				if failoverErr, ok := newAnthropicUpstreamReadFailoverError(c.Request.Context(), c, resp, stream.readErr); ok {
-					// Failover is only allowed before the response is committed.
-					clear(c.Writer.Header())
-					for key, values := range headersBeforeStream {
-						c.Writer.Header()[key] = values
-					}
+					restoreGatewayResponseHeaders(c, originalHeaders)
 					return nil, failoverErr
 				}
 			}
-			return finishAnthropicCompatStreamFailure(c, writerSizeBeforeStream, failure, resultWithUsage(), func() {
+			return finishAnthropicCompatStreamFailure(c, writerSizeBeforeStream, originalHeaders, failure, resultWithUsage(), func() {
 				writeAnthropicCompatResponsesStreamFailure(c, state, clientToolRestorer, failure)
 			})
 		}

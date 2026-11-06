@@ -216,6 +216,10 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 		line, rerr := pump.next()
 		if rerr != nil {
 			if errors.Is(rerr, errAnthropicNativeStreamIdle) {
+				if streamStatus.sawTerminal {
+					streamStatus.readErr = rerr
+					break
+				}
 				return onIdle()
 			}
 			logReadErr(rerr)
@@ -234,6 +238,10 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 		dataLine, rerr := pump.next()
 		if rerr != nil {
 			if errors.Is(rerr, errAnthropicNativeStreamIdle) {
+				if streamStatus.sawTerminal {
+					streamStatus.readErr = rerr
+					break
+				}
 				return onIdle()
 			}
 			logReadErr(rerr)
@@ -292,7 +300,7 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 		}
 	}
 
-	if failure := streamStatus.failure(); failure != nil {
+	if failure := nativeAnthropicStreamFailure(streamStatus); failure != nil {
 		_ = resp.Body.Close()
 		UpdateOpsCyberPolicyUsage(c, usage.InputTokens+usage.CacheCreationInputTokens+usage.CacheReadInputTokens, usage.OutputTokens)
 		statusCode, errType := http.StatusBadGateway, "server_error"
@@ -519,6 +527,10 @@ func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropic(
 		line, rerr := pump.next()
 		if rerr != nil {
 			if errors.Is(rerr, errAnthropicNativeStreamIdle) {
+				if streamStatus.sawTerminal {
+					streamStatus.readErr = rerr
+					break
+				}
 				return onIdle()
 			}
 			logReadErr(rerr)
@@ -535,6 +547,10 @@ func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropic(
 		dataLine, rerr := pump.next()
 		if rerr != nil {
 			if errors.Is(rerr, errAnthropicNativeStreamIdle) {
+				if streamStatus.sawTerminal {
+					streamStatus.readErr = rerr
+					break
+				}
 				return onIdle()
 			}
 			logReadErr(rerr)
@@ -572,7 +588,7 @@ func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropic(
 		}
 	}
 
-	if failure := streamStatus.failure(); failure != nil {
+	if failure := nativeAnthropicStreamFailure(streamStatus); failure != nil {
 		_ = resp.Body.Close()
 		UpdateOpsCyberPolicyUsage(c, usage.InputTokens+usage.CacheCreationInputTokens+usage.CacheReadInputTokens, usage.OutputTokens)
 		if !clientDisconnected {
