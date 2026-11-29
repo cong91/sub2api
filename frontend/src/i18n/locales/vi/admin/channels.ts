@@ -155,6 +155,8 @@ export default mergeLocaleMessages(
           noGroupsMatch: 'Không có nhóm nào khớp',
           restrictModels: 'Giới hạn mô hình',
           restrictModelsHint: 'Sau khi bật, chỉ cho phép các mô hình nằm trong danh sách giá mô hình. Request dùng mô hình ngoài danh sách sẽ bị từ chối.',
+          exposeResponseModel: 'Hiển thị mô hình thực tế cho người dùng',
+          exposeResponseModelHint: 'Khi bật, người dùng có thể xem cả mô hình được yêu cầu và mô hình phản hồi thực tế trong lịch sử sử dụng (không hiển thị chuỗi ánh xạ trung gian).',
           defaultPerRequestPrice: 'Giá mặc định mỗi lượt (dùng khi không khớp tầng)',
           defaultImagePrice: 'Giá hình ảnh mặc định (dùng khi không khớp tầng)',
           platformConfig: 'Cấu hình nền tảng',

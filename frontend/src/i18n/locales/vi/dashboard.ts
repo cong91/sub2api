@@ -374,6 +374,7 @@ usage: {
   model: 'Mô hình',
   requestedModel: 'Model yêu cầu',
   upstreamModel: 'Model upstream',
+  responseModel: 'Model phản hồi thực tế',
   reasoningEffort: 'Mức độ suy luận',
   endpoint: 'Endpoint',
   endpointDistribution: 'Phân bố endpoint',

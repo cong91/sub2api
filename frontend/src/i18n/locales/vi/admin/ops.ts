@@ -337,6 +337,12 @@ export default mergeLocaleMessages(
         status: 'Mã trạng thái',
         requestId: 'ID yêu cầu'
       },
+      reportedHeaders: {
+        title: 'Các header nhận dạng đã gửi',
+        hint: 'Các header nhận dạng thực tế đã gửi lên upstream cho request này (được tạo từ biến trong header override của tài khoản). Dùng chúng để đối chiếu với upstream theo từng lớp. Khi giá trị override kết hợp văn bản cố định, phần văn bản cố định hiển thị thành … và biến hiển thị theo dạng name=value để bí mật không xuất hiện trong log.',
+        copy: 'Sao chép',
+        copied: 'Đã sao chép'
+      },
       responsePreview: {
         expand: 'Nội dung phản hồi (nhấp để mở rộng)',
         collapse: 'Nội dung phản hồi (nhấp để thu gọn)'
