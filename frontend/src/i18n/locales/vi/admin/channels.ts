@@ -432,6 +432,7 @@ export default mergeLocaleMessages(
     legacyAuditSource: 'OpenAI (bản ghi cũ không lưu phiên bản model kiểm duyệt)',
     action: {
       block: 'Đã chặn',
+      imageSafety: 'Bị từ chối do an toàn hình ảnh',
       error: 'Lỗi',
     },
     activeWorkers: 'Đang xử lý',
