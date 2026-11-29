@@ -34,7 +34,7 @@ vi.mock('@/api/admin', () => ({
       toggleSchedulable: vi.fn()
     },
     settings: { getOpenAIAutoProvisionStatus, resetOpenAIAutoProvisionStatus },
-    proxies: { getAll: getAllProxies },
+    proxies: { getAllWithCount: getAllProxies },
     groups: { getAll: getAllGroups }
   }
 }))
