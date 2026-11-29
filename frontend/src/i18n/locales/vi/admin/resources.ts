@@ -139,6 +139,7 @@ export default mergeLocaleMessages(
     batchTest: 'Kiểm tra hàng loạt',
     testFailed: 'Thất bại',
     latencyFailed: 'Kết nối thất bại',
+    lastCheckedAt: 'Đã kiểm tra {time}',
     batchTestEmpty: 'Chưa có proxy nào để kiểm tra',
     batchTestDone: 'Đã hoàn tất kiểm tra hàng loạt, tổng cộng {count} proxy',
     batchTestFailed: 'Kiểm tra hàng loạt thất bại',

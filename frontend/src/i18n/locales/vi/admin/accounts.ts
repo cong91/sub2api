@@ -1180,6 +1180,8 @@ export default mergeLocaleMessages(
       accumulatedCost: 'Chi phí lũy kế',
       standardCost: 'Tính phí tiêu chuẩn',
       totalRequests: 'Tổng request 30 ngày',
+      upstreamErrors: 'Lỗi upstream',
+      totalUpstreamErrors: 'Tổng lỗi upstream',
       totalCalls: 'Tổng số lần gọi lũy kế',
       avgDailyCost: 'Chi phí trung bình ngày',
       basedOnActualDays: 'Dựa trên {days} ngày sử dụng thực tế',
@@ -1319,6 +1321,14 @@ export default mergeLocaleMessages(
       },
     },
     upstreamBilling: {
+      autoSyncGroup: 'Tự động đồng bộ tên nhóm và ghi chú từ upstream',
+      autoSyncGroupHint: 'Sau khi dò thành công, tên và mô tả do upstream cung cấp sẽ ghi đè tên và ghi chú cục bộ. Việc đồng bộ hệ số tài khoản được điều khiển riêng.',
+      syncGroup: 'Đồng bộ tên nhóm và ghi chú từ upstream',
+      saveGroup: 'Đồng bộ và lưu tên nhóm cùng ghi chú từ upstream',
+      groupCredentials: 'Nhập URL upstream và API key. Hãy nhập lại key sau khi thay đổi URL hoặc proxy.',
+      groupUnavailable: 'Upstream không trả về tên nhóm hoặc mô tả để đồng bộ.',
+      groupFailed: 'Đồng bộ chi tiết nhóm từ upstream thất bại',
+      groupSynced: 'Đã đồng bộ tên tài khoản và ghi chú',
       trustWarning: 'Tỷ lệ này được trang web upstream khai báo cho khóa API hiện tại. Sub2API không thể xác minh rằng nó khớp với chi phí thực tế. Trang web upstream hoặc một bên trung gian có thể trả về dữ liệu giả mạo, cũ hoặc bị sửa đổi. Xác minh nó dựa trên các hóa đơn, thay đổi số dư và mức sử dụng thực tế.',
       autoProbe: 'Tự động thăm dò tỷ lệ khai báo upstream',
       autoProbeHint: 'Làm mới tốc độ khai báo upstream trên khoảng thời gian chung. Chỉ riêng việc chuyển đổi này không làm thay đổi tỷ giá tài khoản.',
@@ -1637,6 +1647,24 @@ export default mergeLocaleMessages(
       duplicateName: 'Tên tiêu đề trùng lặp (khớp không phân biệt chữ hoa chữ thường)',
       invalidValue: 'Giá trị tiêu đề không hợp lệ (không cho phép ký tự điều khiển; độ dài tối đa 8192)',
       tooManyEntries: 'Quá nhiều mục ghi đè tiêu đề (tối đa 64)',
+      invalidVariable: 'Biến không hợp lệ: hãy chọn một biến trong mục “Biến nhận dạng” bên dưới; các tên biến khác không được hỗ trợ',
+      variableNotAllowed: 'Tài khoản OAuth không hỗ trợ biến nhận dạng. Hãy xóa dòng này hoặc dùng giá trị cố định',
+      removeRow: 'Xóa header này',
+      previewLabel: 'Được gửi dưới dạng',
+      variablesTitle: 'Biến nhận dạng',
+      variablesHint: 'Báo cho upstream biết người dùng cổng đứng sau từng request để có thể truy vết request qua từng lớp. Khi chỉnh sửa giá trị, nhấp vào biến để chèn tại vị trí con trỏ; nếu không, một dòng mới sẽ được thêm.',
+      variablesUnavailable: 'Tài khoản OAuth không hỗ trợ biến nhận dạng: upstream gói đăng ký không nhận danh tính người dùng cổng. Tại đây chỉ dùng được giá trị cố định.',
+      variables: {
+        user_id: { label: 'ID người dùng', desc: 'Người dùng cổng đã gửi request' },
+        api_key_id: { label: 'ID API key', desc: 'Key dùng cho request này; giúp phân biệt nhiều key của cùng một người dùng' },
+        group_id: { label: 'ID nhóm', desc: 'Nhóm được gán cho key; header sẽ không được gửi nếu key không gắn với nhóm nào' },
+        request_id: { label: 'ID request', desc: 'Trùng với “ID request” trong bản ghi lỗi để đối chiếu trực tiếp; các ký tự ngoài chữ cái, chữ số, dấu chấm, gạch dưới và gạch nối sẽ được thay bằng dấu gạch dưới' }
+      },
+      variableNotes: {
+        unresolved: 'Khi không có giá trị (kiểm tra kết nối, đồng bộ model và các request nền khác không có người dùng), toàn bộ header sẽ không được gửi và header cùng tên từ client cũng không được chuyển tiếp.',
+        apiKeyOnly: 'Chỉ áp dụng với tài khoản API key. OAuth không gửi báo danh tính.',
+        websocket: 'Ở chế độ OpenAI WebSocket, header bắt tay được áp dụng theo từng kết nối: header chứa ID request sẽ không được gửi và các request có danh tính báo cáo khác nhau không dùng chung kết nối upstream.'
+      },
     },
     grokModelDiagnostics: {
       title: 'Chẩn đoán danh mục mô hình',
