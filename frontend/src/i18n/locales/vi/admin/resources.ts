@@ -74,6 +74,8 @@ export default mergeLocaleMessages(
     dataExportConfirm: 'Xác nhận xuất',
     dataExported: 'Xuất dữ liệu thành công',
     dataExportFailed: 'Xuất dữ liệu thất bại',
+    selectorAccountCount: '{count} tài khoản | {count} tài khoản',
+    selectorAccountCountTitle: 'Các tài khoản hiện đang sử dụng proxy này',
     columns: {
       name: 'Tên',
       protocol: 'Giao thức',
@@ -479,6 +481,7 @@ export default mergeLocaleMessages(
     searchAccountPlaceholder: 'Tìm tài khoản theo tên...',
     selectedUser: 'Đã chọn',
     user: 'Người dùng',
+    username: 'Tên người dùng',
     account: 'Tài khoản',
     group: 'Nhóm',
     requestId: 'ID yêu cầu',
