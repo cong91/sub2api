@@ -164,6 +164,11 @@ export default {
       "wsModeCtxPoolHint": "Gateway lấy và tái sử dụng kết nối WS upstream từ một pool; giới hạn pool do cấu hình gateway quyết định.",
       "wsModeHttpBridgeHint": "Gateway chuyển đổi yêu cầu WS của client thành yêu cầu HTTP upstream, sau đó chuyển đổi phản hồi streaming SSE trở lại thành thông điệp WS.",
       "imagesUrlToB64Json": "Chuyển URL kết quả ảnh thành base64",
+      "imageEditFormat": "Định dạng yêu cầu chỉnh sửa ảnh",
+      "imageEditFormatPassthrough": "Truyền nguyên trạng (mặc định)",
+      "imageEditFormatUrlArray": "Mảng URL (url_array)",
+      "imageEditFormatUnknown": "Định dạng đã lưu không được hỗ trợ (giữ nguyên đến khi thay đổi)",
+      "imageEditFormatDesc": "Chỉ áp dụng cho tài khoản OpenAI API Key. Mặc định truyền nguyên trạng yêu cầu chỉnh sửa ảnh. Chỉ chọn url_array khi upstream yêu cầu images là mảng chuỗi URL HTTPS: mỗi phần tử images trong JSON chỉ được chứa image_url với URL HTTPS. Các trường bổ sung trong phần tử ảnh và tải lên multipart sẽ bị từ chối. Các trường cấp cao nhất khác được giữ nguyên, nhưng không đảm bảo upstream hỗ trợ chúng. Không tự động nhận diện nhà cung cấp.",
       "imagesUrlToB64JsonDesc": "Chỉ áp dụng cho phản hồi Images không streaming của tài khoản OpenAI API Key. Khi một mục ảnh upstream có url nhưng không có b64_json, gateway sẽ tải URL và điền b64_json bằng nội dung base64 (vẫn giữ url) cho client dùng API chính thức; nếu tải thất bại, phản hồi được trả về nguyên trạng."
     },
     "syncUpstreamModelsMetadataPartial": "Một số khả năng của model đã được cập nhật; các model còn lại vẫn chưa đầy đủ.",
