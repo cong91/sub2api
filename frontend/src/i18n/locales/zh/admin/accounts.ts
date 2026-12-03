@@ -857,6 +857,12 @@ export default {
         responsesModeForceChatCompletions: '强制 Chat Completions',
         responsesModeTextDisabledHint: '未启用 Responses / Chat Completions 端点时，此设置不适用。',
         imagesUrlToB64Json: '生图结果 URL 转 base64',
+        imageEditFormat: '图像编辑请求格式',
+        imageEditFormatPassthrough: '原样透传（默认）',
+        imageEditFormatUrlArray: 'URL 数组（url_array）',
+        imageEditFormatUnknown: '不支持的已保存格式（更改前保留）',
+        imageEditFormatDesc:
+          '仅适用于 OpenAI API Key 账号。默认原样透传图像编辑请求。仅当上游要求 images 为 HTTPS URL 字符串数组时手动选择 url_array：JSON 的每个 images 元素只能包含 image_url，且必须为 HTTPS URL。包含其他图片字段或使用 multipart 上传的请求会被拒绝。其他顶层字段保留，但不保证上游支持。不自动识别供应商。',
         imagesUrlToB64JsonDesc:
           '仅对 OpenAI API Key 的 Images 非流式响应生效。上游返回的图片缺少 b64_json 但带 url 时，网关下载该 url 并以 base64 回填 b64_json（url 保留），兼容按官方接口实现的客户端；下载失败则原样返回。',
         imageSizeTiers: '生图尺寸档位',

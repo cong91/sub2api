@@ -164,6 +164,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 	failedAccountIDs := make(map[int64]struct{})
 	sameAccountRetryCount := make(map[int64]int)
 	var lastFailoverErr *service.UpstreamFailoverError
+	var firstAdapterInputErr *service.OpenAIImageAdapterInputError
 	stopJSONKeepalive := func() {}
 	jsonKeepaliveStarted := false
 	defer func() { stopJSONKeepalive() }()
@@ -188,6 +189,10 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 				zap.Error(err),
 				zap.Int("excluded_account_count", len(failedAccountIDs)),
 			)
+			if firstAdapterInputErr != nil && lastFailoverErr == nil {
+				h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", firstAdapterInputErr.Error(), streamStarted)
+				return
+			}
 			if len(failedAccountIDs) == 0 {
 				if tier, unsupported := h.gatewayService.OpenAIImageSizeTierUnsupported(c.Request.Context(), apiKey.GroupID, routingModel, parsed.Size, "", parsed.RequiredCapabilityForModel(channelMapping.MappedModel)); unsupported {
 					service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
@@ -213,6 +218,10 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 			return
 		}
 		if selection == nil || selection.Account == nil {
+			if firstAdapterInputErr != nil && lastFailoverErr == nil {
+				h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", firstAdapterInputErr.Error(), streamStarted)
+				return
+			}
 			cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, clientRequestModel, routingModel, service.PlatformOpenAI)
 			if !cls.ModelNotFound {
 				markOpsRoutingCapacityLimited(c)
@@ -278,6 +287,33 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 			service.SetOpsLatencyMs(c, service.OpsTimeToFirstTokenMsKey, int64(*result.FirstTokenMs))
 		}
 		if err != nil {
+			var adapterInputErr *service.OpenAIImageAdapterInputError
+			if errors.As(err, &adapterInputErr) {
+				// This typed rejection occurs before upstream I/O and is local to
+				// the selected account's wire format, not necessarily the client.
+				// Stop heartbeats before checking the actual commit boundary.
+				stopJSONKeepalive()
+				jsonKeepaliveStarted = false
+				if failoverClientGone(c) {
+					return
+				}
+				if firstAdapterInputErr == nil {
+					firstAdapterInputErr = adapterInputErr
+				}
+				if !streamStarted && !c.Writer.Written() && switchCount < maxAccountSwitches {
+					failedAccountIDs[account.ID] = struct{}{}
+					switchCount++
+					h.gatewayService.RecordOpenAIAccountSwitch()
+					continue
+				}
+				streamStarted = streamStarted || (parsed.Stream && c.Writer.Written())
+				if lastFailoverErr != nil {
+					h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
+					return
+				}
+				h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", firstAdapterInputErr.Error(), streamStarted)
+				return
+			}
 			if result != nil && result.ImageCount > 0 {
 				reqLog.Warn("openai.images.forward_partial_error_with_image_result",
 					zap.Int64("account_id", account.ID),

@@ -735,6 +735,12 @@ export default {
         responsesModeTextDisabledHint:
           'Not applicable when the Responses / Chat Completions endpoint is not enabled.',
         imagesUrlToB64Json: 'Image result URL to base64',
+        imageEditFormat: 'Image edit request format',
+        imageEditFormatPassthrough: 'Passthrough (default)',
+        imageEditFormatUrlArray: 'URL array (url_array)',
+        imageEditFormatUnknown: 'Unsupported saved format (preserved until changed)',
+        imageEditFormatDesc:
+          'OpenAI API Key accounts only. Passthrough leaves image edit requests unchanged. Opt in to url_array only when the upstream requires images as an array of HTTPS URL strings: each JSON images item must contain only image_url, with an HTTPS URL. Additional image-item fields and multipart uploads are rejected. Other top-level fields are preserved; this does not guarantee provider support for them. No provider auto-detection.',
         imagesUrlToB64JsonDesc:
           'Only applies to non-streaming Images responses of OpenAI API Key accounts. When an upstream image item has a url but no b64_json, the gateway downloads the url and fills b64_json with its base64 content (url is kept) for clients built on the official API; the response is returned unchanged if the download fails.',
         imageSizeTiers: 'Image size tiers',
