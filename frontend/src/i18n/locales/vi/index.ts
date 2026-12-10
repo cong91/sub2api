@@ -12,6 +12,7 @@ import landingCompletion from './landing-completion'
 import commonCompletion from './common-completion'
 import dashboardCompletion from './dashboard-completion'
 import miscCompletion from './misc-completion'
+import upstreamCompletion from './upstream-completion'
 import adminOverviewCompletion from './admin/overview-completion'
 import adminChannelsCompletion from './admin/channels-completion'
 import adminAccountsCompletion from './admin/accounts-completion'
@@ -45,4 +46,5 @@ export default mergeLocaleMessages(
   commonCompletion,
   dashboardCompletion,
   miscCompletion,
+  upstreamCompletion,
 )

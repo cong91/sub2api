@@ -59,6 +59,15 @@ func TestForwardImagesURLArrayAdapter(t *testing.T) {
 			upstream := &httpUpstreamRecorder{resp: &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"data":[{"url":"https://example.com/result.png"}]}`))}}
 			svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
 			parsed, err := svc.ParseOpenAIImagesRequest(c, body)
+			if tc.name == "invalid list member rejected" {
+				// Upstream validation now rejects malformed images before the adapter.
+				require.ErrorContains(t, err, "images[].image_url is required")
+				require.Nil(t, upstream.lastReq)
+				_, adapterErr := adaptOpenAIImageEditRequest(body, &OpenAIImagesRequest{Endpoint: openAIImagesEditsEndpoint}, &Account{Extra: map[string]any{"openai_image_edit_format": "url_array"}})
+				var inputErr *OpenAIImageAdapterInputError
+				require.ErrorAs(t, adapterErr, &inputErr)
+				return
+			}
 			require.NoError(t, err)
 			account := &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "test", "base_url": "https://image-upstream.example/v1", "model_mapping": map[string]any{"gemini-3.1-flash-image-preview": "gpt-image-1"}}, Extra: map[string]any{}}
 			if tc.format != nil {
