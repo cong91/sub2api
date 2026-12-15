@@ -471,10 +471,18 @@ func (s *OpenAIGatewayService) prepareOpenAICompactFallbackRetryWithState(
 		retryBody := ReplaceModelInBody(currentBody, fallbackModel)
 		retryBody, err := normalizeGPT63ResponsesRequest(retryBody, fallbackModel)
 		if err != nil {
-			return currentBody, "", false
+			continue
 		}
 		if strings.EqualFold(strings.TrimSpace(gjson.GetBytes(retryBody, "model").String()), currentModel) {
 			continue
+		}
+		// Validate the post-ceiling effort before selecting this candidate. Keep
+		// retryBody uncapped so the forwarding loop still owns policy errors and
+		// refreshes reasoning/billing metadata when it applies the downgrade.
+		if cappedBody, changed, policyErr := enforceOpenAIGPT63PersistentCeilingFromContext(ctx, account, fallbackModel, retryBody); policyErr == nil && changed {
+			if err := validateGPT61RawEffort(cappedBody, fallbackModel); err != nil {
+				continue
+			}
 		}
 		state.mark(fallbackModel)
 		return retryBody, fallbackModel, true

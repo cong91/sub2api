@@ -373,6 +373,16 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		if actualModel == "" {
 			actualModel = reqModel
 		}
+		// Compact fallback may select a GPT-6.3 model after the initial check.
+		if cappedBody, changed, ceilingErr := enforceOpenAIGPT63PersistentCeilingFromContext(ctx, account, actualModel, body); ceilingErr != nil {
+			if IsReasoningEffortPolicyDenied(ceilingErr) {
+				writeOpenAIReasoningEffortPolicyDeniedResponse(c, ceilingErr)
+			}
+			return nil, ceilingErr
+		} else if changed {
+			body = cappedBody
+			reasoningEffort = extractOpenAIReasoningEffortFromBody(body, actualModel, reqModel)
+		}
 		SetOpsUpstreamModel(c, actualModel)
 		upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx)
 		syncOpenAIResponsesInstructionsEcho(c, body)
@@ -453,11 +463,17 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		}
 
 		if reqStream {
+			responseHeadersBeforeStream := c.Writer.Header().Clone()
 			result, handleErr := s.handleStreamingResponsePassthrough(ctx, resp, c, account, startTime, reqModel, actualModel)
 			if handleErr != nil {
 				if retryBody, fallbackModel, retry := s.applyOpenAIPassthroughCompactFallbackFromSignalWithState(
 					c, ctx, account, requestedModel, body, handleErr, false, resp, compactModelFallbackState,
 				); retry {
+					// Synchronize with keepalive writes before restoring only headers
+					// that have not reached the client.
+					if !StopOpenAICompactSSEKeepaliveCommitted(c) && !c.Writer.Written() {
+						restoreGatewayResponseHeaders(c, responseHeadersBeforeStream)
+					}
 					body = retryBody
 					upstreamPassthroughModel = fallbackModel
 					continue
