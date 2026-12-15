@@ -1158,6 +1158,28 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	connectionResetRetryUsed := false
 	rejectedFieldRetryState := openAIResponsesRejectedFieldRetryStateForRequest(c, body)
 	for {
+		// A compact retry can change the resolved model after the initial ceiling
+		// check. Re-check the final model before every outbound attempt without
+		// applying the group's mappings a second time.
+		if cappedBody, changed, policyErr := enforceOpenAIGPT63PersistentCeilingFromContext(ctx, account, upstreamModel, body); policyErr != nil {
+			if IsReasoningEffortPolicyDenied(policyErr) {
+				writeOpenAIReasoningEffortPolicyDeniedResponse(c, policyErr)
+			}
+			return nil, policyErr
+		} else if changed {
+			body = cappedBody
+			requestView = newOpenAIRequestView(body)
+			reqBody = nil
+			reasoningEffort = extractOpenAIReasoningEffortFromView(requestView, upstreamModel, billingModel, originalModel)
+			reasoningEffort = ApplyThinkingEnabledFallback(reasoningEffort, body, reqModel)
+			reasoningEffortValue = ""
+			if reasoningEffort != nil {
+				reasoningEffortValue = *reasoningEffort
+			}
+			if reqStream && account.Platform == PlatformOpenAI {
+				firstOutputTimeout = s.openAIFirstOutputTimeout(reasoningEffortValue)
+			}
+		}
 		// Build upstream request
 		upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx)
 		var headerGuard *openAIFirstOutputHeaderGuard
@@ -1363,6 +1385,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		searchCount := 0
 		var imageOutputSizes []string
 		if reqStream {
+			responseHeadersBeforeStream := c.Writer.Header().Clone()
 			streamResult, err := s.handleStreamingResponseWithReasoning(ctx, resp, c, account, startTime, originalModel, upstreamModel, reasoningEffortValue)
 			if err != nil {
 				// #8933: the upstream stream was reset after the connection was
@@ -1384,6 +1407,11 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 					if retryBody, fallbackModel, retry := s.prepareOpenAICompactFallbackRetryWithState(
 						c, ctx, account, requestedModel, body, http.StatusBadRequest, signal.message, signal.payload, compactModelFallbackState,
 					); retry {
+						// Stop any keepalive before checking commitment; a retry's local
+						// policy denial must not inherit uncommitted stream headers.
+						if !StopOpenAICompactSSEKeepaliveCommitted(c) && !c.Writer.Written() {
+							restoreGatewayResponseHeaders(c, responseHeadersBeforeStream)
+						}
 						s.appendOpenAICompactFallbackRetryOps(c, account, resp, signal.payload, signal.message, false)
 						body = retryBody
 						requestView = newOpenAIRequestView(body)
