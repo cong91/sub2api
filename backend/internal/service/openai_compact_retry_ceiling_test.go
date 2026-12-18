@@ -25,10 +25,12 @@ import (
 func TestOpenAICompactRetryPostCeilingCandidate(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	for _, passthrough := range []bool{false, true} {
-		for _, wire := range []string{"http", "buffered-sse", "streaming-sse"} {
+		for _, wire := range []string{"http", "compact-http", "buffered-sse", "streaming-sse"} {
 			for _, tc := range []struct {
 				name        string
 				effort      string
+				updates     string
+				wantUpdates string
 				max         string
 				mode        string
 				alternative bool
@@ -42,24 +44,50 @@ func TestOpenAICompactRetryPostCeilingCandidate(t *testing.T) {
 				{name: "supported-downgrade", effort: "disabled", max: "high", mode: "downgrade", alternative: true, wantModel: "gpt-6.3-astra", wantEffort: "high"},
 				{name: "no-ceiling", effort: "disabled", wantModel: "gpt-6.3-astra", wantEffort: "disabled"},
 				{name: "unsupported-before-ceiling-still-skipped", effort: "minimal", max: "minimal", mode: "deny", alternative: true, wantModel: "gpt-5.3-codex", wantEffort: "minimal"},
+				{name: "configuration-update/skip-invalid-downgrade", effort: "low", updates: `{"type":"configuration_update","reasoning":{"effort":"disabled"}}`, max: "minimal", mode: "downgrade", alternative: true, wantModel: "gpt-5.3-codex", wantEffort: "low"},
+				{name: "configuration-update/invalid-downgrade-exhausted", effort: "low", updates: `{"type":"configuration_update","reasoning":{"effort":"disabled"}}`, max: "minimal", mode: "downgrade"},
+				{name: "configuration-update/deny-does-not-skip-to-alternative", effort: "low", updates: `{"type":"configuration_update","reasoning":{"effort":"disabled"}}`, max: "minimal", mode: "deny", alternative: true, wantDenied: true},
+				{name: "configuration-update/supported-downgrade", effort: "low", updates: `{"type":"configuration_update","reasoning":{"effort":"disabled"}}`, wantUpdates: `{"type":"configuration_update","reasoning":{"effort":"high"}}`, max: "high", mode: "downgrade", alternative: true, wantModel: "gpt-6.3-astra", wantEffort: "low"},
+				{name: "configuration-update/no-ceiling", effort: "low", updates: `{"type":"configuration_update","reasoning":{"effort":"disabled"}}`, wantModel: "gpt-6.3-astra", wantEffort: "low"},
+				{name: "configuration-update/omitted-top-level-effort", updates: `{"type":"configuration_update","reasoning":{"effort":"disabled"}}`, max: "minimal", mode: "downgrade", alternative: true, wantModel: "gpt-5.3-codex"},
+				{name: "configuration-update/trailing-unrecognized-does-not-shadow", effort: "low", updates: `{"type":"configuration_update","reasoning":{"effort":"disabled"}},{"type":"configuration_update","reasoning":{}},{"type":"configuration_update","reasoning":{"effort":""}},{"type":"configuration_update","reasoning":{"effort":"bogus"}},{"type":"configuration_update","reasoning":{"effort":123}}`, max: "minimal", mode: "downgrade", alternative: true, wantModel: "gpt-5.3-codex", wantEffort: "low"},
+				{name: "configuration-update/superseded-persistent-is-not-denied", effort: "low", updates: `{"type":"configuration_update","reasoning":{"effort":"disabled"}},{"type":"configuration_update","reasoning":{"effort":"low"}}`, max: "high", mode: "deny", alternative: true, wantModel: "gpt-6.3-astra", wantEffort: "low"},
+				{name: "configuration-update/historical-minimal-is-not-validated", effort: "disabled", updates: `{"type":"configuration_update","reasoning":{"effort":"minimal"}},{"type":"configuration_update","reasoning":{"effort":"disabled"}},{"type":"configuration_update","reasoning":{}},{"type":"configuration_update","reasoning":{"effort":"bogus"}}`, wantUpdates: `{"type":"configuration_update","reasoning":{"effort":"minimal"}},{"type":"configuration_update","reasoning":{"effort":"high"}},{"type":"configuration_update","reasoning":{}},{"type":"configuration_update","reasoning":{"effort":"bogus"}}`, max: "high", mode: "downgrade", wantModel: "gpt-6.3-astra", wantEffort: "high"},
+				{name: "configuration-update/no-explicit-effort-keeps-upstream-default", max: "minimal", mode: "downgrade", updates: `{"type":"configuration_update","reasoning":{}},{"type":"configuration_update","reasoning":{"effort":"bogus"}}`, wantModel: "gpt-6.3-astra"},
 			} {
 				t.Run(fmtPolicyCase(passthrough, wire)+"/"+tc.name, func(t *testing.T) {
 					stream := wire == "streaming-sse"
 					// Unlike gpt-5.5, this initial model does not enable the legacy
 					// probe, making candidate exhaustion explicit and deterministic.
-					body := []byte(fmt.Sprintf(`{"model":"gpt-5.4","stream":%t,"instructions":"test","reasoning":{"effort":%q},"input":[{"type":"message","role":"user","content":"hi"},{"type":"compaction_trigger"}]}`, stream, tc.effort))
+					input := func(updates string) string {
+						if updates != "" {
+							updates += ","
+						}
+						return `[{"type":"message","role":"user","content":"hi"},` + updates + `{"type":"compaction_trigger"}]`
+					}
+					reasoning := ""
+					if tc.effort != "" {
+						reasoning = fmt.Sprintf(`"reasoning":{"effort":%q},`, tc.effort)
+					}
+					body := []byte(fmt.Sprintf(`{"model":"gpt-5.4","stream":%t,"instructions":"test",%s"input":%s}`, stream, reasoning, input(tc.updates)))
 					rec := httptest.NewRecorder()
 					c, _ := gin.CreateTestContext(rec)
-					c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(string(body)))
+					path := "/v1/responses"
+					if wire == "compact-http" {
+						path += "/compact"
+					}
+					c.Request = httptest.NewRequest(http.MethodPost, path, strings.NewReader(string(body)))
 					c.Request.Header.Set("Content-Type", "application/json")
 					c.Request.Header.Set(responsesLiteHeader, "true")
-					MarkOpenAINativeCompactionV2(c)
+					if wire != "compact-http" {
+						MarkOpenAINativeCompactionV2(c)
+					}
 					c.Writer.Header().Add("X-Gateway-Policy", "first")
 					c.Writer.Header().Add("X-Gateway-Policy", "second")
 
 					failed := compactPolicyLiteRejection
 					status, contentType := http.StatusBadRequest, "application/json"
-					if wire != "http" {
+					if wire == "buffered-sse" || stream {
 						status, contentType = http.StatusOK, "text/event-stream"
 						failed = "event: response.failed\ndata: " + `{"type":"response.failed","response":{"status":"failed","error":{"code":"unsupported_value","param":"model","message":"This model is not supported when using X-OpenAI-Internal-Codex-Responses-Lite."}}}` + "\n\n"
 					}
@@ -87,6 +115,11 @@ func TestOpenAICompactRetryPostCeilingCandidate(t *testing.T) {
 							"openai_oauth_responses_websockets_v2_mode": OpenAIWSIngressModeOff,
 						},
 					}
+					if wire == "compact-http" {
+						// Keep the initial compact attempt on the requested model;
+						// the configured compact model remains the retry candidate.
+						account.Credentials["compact_model_mapping"] = map[string]any{"gpt-5.4": "gpt-5.4"}
+					}
 					if tc.alternative {
 						account.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{Models: map[string]UpstreamModelMetadata{
 							"gpt-5.3-codex": {CodexToolCapabilities: map[string]json.RawMessage{"use_responses_lite": json.RawMessage("true")}},
@@ -110,6 +143,12 @@ func TestOpenAICompactRetryPostCeilingCandidate(t *testing.T) {
 					for _, outbound := range upstream.bodies {
 						if gjson.GetBytes(outbound, "model").String() == "gpt-6.3-astra" {
 							require.NotEqual(t, "minimal", gjson.GetBytes(outbound, "reasoning.effort").String(), "must not transmit locally incompatible GPT-6.3 effort")
+							originalInput := gjson.GetBytes(body, "input").Array()
+							for i, item := range gjson.GetBytes(outbound, "input").Array() {
+								if item.Get("type").Str == responsesConfigurationUpdate && item.Get("reasoning.effort").Str == "minimal" {
+									require.Equal(t, "minimal", originalInput[i].Get("reasoning.effort").Str, "must not transmit a policy-created incompatible configuration update")
+								}
+							}
 						}
 					}
 					if tc.wantDenied {
@@ -161,6 +200,14 @@ func TestOpenAICompactRetryPostCeilingCandidate(t *testing.T) {
 						wantEffort = "none"
 					}
 					require.Equal(t, wantEffort, gjson.GetBytes(upstream.bodies[1], "reasoning.effort").String())
+					if tc.effort == "" {
+						require.False(t, gjson.GetBytes(upstream.bodies[1], "reasoning.effort").Exists(), "omitted effort must stay under upstream default control")
+					}
+					wantUpdates := tc.wantUpdates
+					if wantUpdates == "" {
+						wantUpdates = tc.updates
+					}
+					require.JSONEq(t, input(wantUpdates), gjson.GetBytes(upstream.bodies[1], "input").Raw)
 					require.True(t, HasCompactionTriggerInInput(upstream.bodies[1]))
 					require.Equal(t, upstream.requests[0].URL.Path, upstream.requests[1].URL.Path)
 					require.Equal(t, "true", upstream.requests[1].Header.Get(responsesLiteHeader))

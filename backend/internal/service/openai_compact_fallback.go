@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
@@ -492,7 +493,7 @@ func (s *OpenAIGatewayService) prepareOpenAICompactFallbackRetryWithState(
 		// retryBody uncapped so the forwarding loop still owns policy errors and
 		// refreshes reasoning/billing metadata when it applies the downgrade.
 		if cappedBody, changed, policyErr := enforceOpenAIGPT63PersistentCeilingFromContext(ctx, account, fallbackModel, retryBody); policyErr == nil && changed {
-			if err := validateGPT61RawEffort(cappedBody, fallbackModel); err != nil {
+			if err := validateOpenAICompactFallbackPostCeilingEffort(retryBody, cappedBody, fallbackModel); err != nil {
 				continue
 			}
 		}
@@ -500,6 +501,28 @@ func (s *OpenAIGatewayService) prepareOpenAICompactFallbackRetryWithState(
 		return retryBody, fallbackModel, true
 	}
 	return currentBody, "", false
+}
+
+func validateOpenAICompactFallbackPostCeilingEffort(body, cappedBody []byte, model string) error {
+	if err := validateGPT61RawEffort(cappedBody, model); err != nil {
+		return err
+	}
+	// The ceiling selects the latest recognized update. Validate only fields it
+	// rewrote, not superseded history or unchanged upstream-controlled values.
+	originalInput := parseRawJSONView(body).Get("input").Array()
+	for i, item := range parseRawJSONView(cappedBody).Get("input").Array() {
+		if item.Get("type").Str != responsesConfigurationUpdate {
+			continue
+		}
+		effort := item.Get("reasoning.effort")
+		if effort.Type != gjson.String || (i < len(originalInput) && effort.Str == originalInput[i].Get("reasoning.effort").Str) {
+			continue
+		}
+		if err := openai.ValidateGPT61ReasoningEffort(model, effort.Str); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *OpenAIGatewayService) applyOpenAIPassthroughCompactFallbackFromSignalWithState(
