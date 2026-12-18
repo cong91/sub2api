@@ -184,6 +184,11 @@ export default mergeLocaleMessages(
           unnamed: 'Chưa đặt tên',
           codexImageGenerationBridge: 'Cầu nối tạo ảnh Codex',
           codexImageGenerationBridgeHint: 'Khi bật, chỉ các request văn bản Codex /responses không phải Responses Lite trong nhóm OpenAI mới được tự động chèn công cụ hosted image_generation. Cầu nối không chèn công cụ cho Responses Lite; việc xử lý image_gen cục bộ tuân theo chính sách client và tài khoản. Chỉ bật khi các tài khoản được định tuyến hỗ trợ tạo hình ảnh.',
+          codexVideoReadBridge: 'Cầu nối video_read Codex',
+          codexVideoReadBridgeHint: 'Kiểm soát việc lưu tạm MP4 trong bộ nhớ qua /v1/files và cầu nối video_read phía máy chủ cho các yêu cầu /v1/responses không truyền luồng trong các nhóm OpenAI (chỉ áp dụng cho tài khoản OpenAI OAuth kết nối trực tiếp; cài đặt ghi đè cấp tài khoản được ưu tiên). Chọn "Theo cài đặt toàn cục" sẽ không thiết lập ghi đè ở cấp kênh.',
+          codexVideoReadBridgeInherit: 'Theo cài đặt toàn cục',
+          codexVideoReadBridgeEnabled: 'Bật',
+          codexVideoReadBridgeDisabled: 'Tắt',
           bedrockCCCompat: 'Tương thích Bedrock CC',
           bedrockCCCompatHint: '⚠️ Sau khi bật, request của tài khoản Bedrock trong kênh này sẽ được xử lý tương thích Claude Code (chuyển kiểu thinking, dọn ID tool_use)',
   }

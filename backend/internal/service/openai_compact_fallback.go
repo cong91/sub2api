@@ -337,6 +337,9 @@ func (s *OpenAIGatewayService) openAICompactFallbackCandidates(account *Account,
 		if model == "" || strings.EqualFold(model, currentModel) {
 			return
 		}
+		if isRetiredOpenAISubscriptionModel(account, model) {
+			return
+		}
 		key := strings.ToLower(model)
 		if _, exists := seen[key]; exists || !openAICompactCandidateMayUseResponsesLite(account, model) {
 			return
@@ -353,7 +356,9 @@ func (s *OpenAIGatewayService) openAICompactFallbackCandidates(account *Account,
 		}
 	}
 	if s != nil && s.cfg != nil {
-		add(resolveOpenAIAccountUpstreamModelForRequest(account, s.cfg.Gateway.OpenAICompactModel, false))
+		if model := s.cfg.Gateway.OpenAICompactModel; accountServesGlobalOpenAICompactModel(account, model) {
+			add(resolveOpenAIAccountUpstreamModelForRequest(account, model, false))
+		}
 	}
 
 	// A synced Codex manifest is the strongest local capability evidence. Keep
@@ -376,8 +381,9 @@ func (s *OpenAIGatewayService) openAICompactFallbackCandidates(account *Account,
 
 	// Keep the pre-gpt-5.5 default as a bounded live probe. This is not an
 	// allowlist: an upstream that rejects it simply consumes one attempt.
-	if allowLegacyProbe && strings.EqualFold(strings.TrimSpace(currentModel), "gpt-5.5") {
-		add(legacyOpenAICompactFallbackModel)
+	if allowLegacyProbe && strings.EqualFold(strings.TrimSpace(currentModel), "gpt-5.5") &&
+		accountServesGlobalOpenAICompactModel(account, legacyOpenAICompactFallbackModel) {
+		add(resolveOpenAIAccountUpstreamModelForRequest(account, legacyOpenAICompactFallbackModel, false))
 	}
 	return candidates
 }
@@ -448,24 +454,30 @@ func (s *OpenAIGatewayService) prepareOpenAICompactFallbackRetryWithState(
 	state *openAICompactFallbackState,
 ) ([]byte, string, bool) {
 	if !isExplicitOpenAICompactRequest(c, currentBody) ||
-		!isOpenAIResponsesLiteModelCompatibilityFailure(statusCode, upstreamMsg, upstreamBody) {
+		!isOpenAICompactModelFailure(statusCode, upstreamMsg, upstreamBody) {
 		return currentBody, "", false
 	}
+	liteFailure := isOpenAIResponsesLiteModelCompatibilityFailure(statusCode, upstreamMsg, upstreamBody)
 	currentModel := strings.TrimSpace(gjson.GetBytes(currentBody, "model").String())
 	if state == nil {
 		state = newOpenAICompactFallbackState()
+	}
+	// Ordinary compact failures retain upstream's single fallback attempt. Only
+	// an explicit Responses Lite compatibility rejection may walk the fork's
+	// capability-aware candidate chain.
+	if !liteFailure && state.attempts > 1 {
+		return currentBody, "", false
 	}
 	state.mark(currentModel)
 	if !state.canTry(ctx) {
 		return currentBody, "", false
 	}
-	for _, fallbackModel := range s.openAICompactFallbackCandidates(
-		account,
-		requestedModel,
-		currentModel,
-		isOpenAIResponsesLiteModelCompatibilityFailure(statusCode, upstreamMsg, upstreamBody),
-	) {
-		if state.hasTried(fallbackModel) {
+	candidates := []string{s.resolveOpenAICompactFallbackModel(account, requestedModel)}
+	if liteFailure {
+		candidates = s.openAICompactFallbackCandidates(account, requestedModel, currentModel, true)
+	}
+	for _, fallbackModel := range candidates {
+		if fallbackModel == "" || state.hasTried(fallbackModel) {
 			continue
 		}
 		retryBody := ReplaceModelInBody(currentBody, fallbackModel)

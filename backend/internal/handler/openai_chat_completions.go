@@ -191,10 +191,6 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			return
 		}
 		reqLog.Debug("openai_chat_completions.account_selecting", zap.Int("excluded_account_count", len(failedAccountIDs)))
-		requiredCapability := service.OpenAIEndpointCapabilityChatCompletions
-		if openAIRequestRequiresResponsesForToolCalls(forwardModel, requestPlatform, body) {
-			requiredCapability = service.OpenAIEndpointCapabilityResponses
-		}
 		selection, scheduleDecision, err := h.gatewayService.SelectAccountWithSchedulerForCapability(
 			selectionCtx,
 			apiKey.GroupID,
@@ -203,7 +199,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			forwardModel,
 			failedAccountIDs,
 			service.OpenAIUpstreamTransportAny,
-			requiredCapability,
+			service.OpenAIEndpointCapabilityChatCompletions,
 			false,
 			false,
 			true,
@@ -304,6 +300,30 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 				selectionCtx = retryCtx
 				continue
 			}
+		}
+
+		// Match forwarding order: per-attempt channel mapping, then account mapping.
+		// A public GPT model can map to a Chat-capable model (and vice versa).
+		upstreamModel := account.GetMappedModel(openAIChannelForwardModel(attemptPolicy.Mapping, reqModel))
+		if !account.SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilityResponses) &&
+			openAIRequestRequiresResponsesForToolCalls(upstreamModel, account.Platform, poolPolicyBody) {
+			releaseCompositePoolSelection(selection)
+			failedAccountIDs[account.ID] = struct{}{}
+			lastFailoverErr = &service.UpstreamFailoverError{
+				StatusCode:        http.StatusBadRequest,
+				Stage:             service.GatewayFailureStageRequestCompatibility,
+				Scope:             service.GatewayFailureScopeRequest,
+				Reason:            service.OpenAIResponsesToolsUnsupportedReason,
+				NextAccountAction: service.NextAccountRetry,
+				ClientStatusCode:  http.StatusBadRequest,
+				ClientMessage:     upstreamModel + " requires Responses for tool calls; this account only supports Chat Completions",
+			}
+			if switchCount >= maxAccountSwitches {
+				h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
+				return
+			}
+			switchCount++
+			continue
 		}
 
 		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlot(c, apiKey.GroupID, sessionHash, selection, reqStream, &streamStarted, reqLog)

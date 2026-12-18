@@ -335,9 +335,9 @@ func openAIResponsesRequiredCapabilityForRequest(imageIntent bool, needsResponse
 	return openAIResponsesRequiredCapability(imageIntent, platform)
 }
 
-// openAIRequestRequiresResponsesForToolCalls prevents a Chat Completions-only
-// account from reaching the compatibility fallback for GPT-6.1 tool calls.
-// Those models reject tool calls unless the upstream request stays on Responses.
+// openAIRequestRequiresResponsesForToolCalls checks the resolved upstream model,
+// after channel and account mapping. The public model alone cannot determine
+// whether an account may use the Chat Completions compatibility path.
 func openAIRequestRequiresResponsesForToolCalls(model, platform string, body []byte) bool {
 	if platform != service.PlatformOpenAI || !openai.RequiresResponsesForToolCalls(model) {
 		return false
@@ -764,7 +764,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	// 仅对 OpenAI 平台生效：Grok 生图走独立的 forwardGrokResponses 路径，不应被过滤。
 	// 复用前置权限与并发阶段在未修改 body 上确认的显式生图意图，避免大 tools 请求重复扫描。
 	// 该判断已排除 Codex 被动 image_gen namespace，避免 CC-only 账号被误过滤（#4476）。
-	needsResponses := nativeV2 || legacyCompact || openAIRequestRequiresResponsesForToolCalls(forwardModel, requestPlatform, body)
+	// Tool compatibility depends on the account-mapped model and is enforced by
+	// the forwarding service's local failover guard, not this global prefilter.
+	needsResponses := nativeV2 || legacyCompact
 	requiredCapability := openAIResponsesRequiredCapabilityForRequest(imageIntent, needsResponses, requestPlatform)
 	requiredTransport := service.OpenAIUpstreamTransportAny
 	if videoRead {

@@ -382,6 +382,7 @@ payment: {
     requestRefund: 'Yêu cầu hoàn tiền',
   },
   result: {
+    title: 'Kết quả thanh toán',
     success: 'Thanh toán thành công',
     subscriptionSuccess: 'Đăng ký thành công',
     processing: 'Thanh toán đang được xử lý',

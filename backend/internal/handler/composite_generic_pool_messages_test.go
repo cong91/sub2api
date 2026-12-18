@@ -568,7 +568,7 @@ func TestCompositePoolMessagesDelegatedReadErrorAfterContent(t *testing.T) {
 	req, rec := h.newRequest(t, "/v1/messages", body, service.PlatformAnthropic, service.PlatformOpenAI)
 	ops := service.NewOpsService(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	router := gin.New()
-	router.POST("/v1/messages", OpsErrorLoggerMiddleware(ops), func(c *gin.Context) {
+	router.POST("/v1/messages", OpsErrorLoggerMiddleware(ops, nil), func(c *gin.Context) {
 		c.Keys = req.Keys
 		h.handler.Messages(c)
 	})

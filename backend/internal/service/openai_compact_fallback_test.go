@@ -178,20 +178,40 @@ func TestPrepareOpenAICompactFallbackRetrySkipsSameModel(t *testing.T) {
 	require.False(t, retry)
 }
 
-func TestPrepareOpenAICompactFallbackRetryDoesNotRetryNonLiteModelFailure(t *testing.T) {
+func TestPrepareOpenAICompactFallbackRetryPreservesOrdinaryUpstreamFallback(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	svc := &OpenAIGatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{OpenAICompactModel: "gpt-5.4"}}}
-	c := newOpenAICompactFallbackTestContext(t, "/v1/responses/compact")
-	body := []byte(`{"model":"gpt-5.5","input":[]}`)
-	errorBody := []byte(`{"error":{"code":"model_not_found","param":"model","message":"The model gpt-5.5 does not exist"}}`)
-
-	retryBody, fallbackModel, retry := svc.prepareOpenAICompactFallbackRetry(
-		c, nil, "gpt-5.5", body, http.StatusNotFound, "The model gpt-5.5 does not exist", errorBody, false,
-	)
-
-	require.False(t, retry)
-	require.Empty(t, fallbackModel)
-	require.Equal(t, body, retryBody)
+	for _, failure := range []struct {
+		name, payload string
+		status        int
+	}{
+		{"context exhaustion", `{"error":{"code":"context_length_exceeded","message":"context window exceeded"}}`, http.StatusBadRequest},
+		{"model availability", `{"error":{"code":"model_not_found","message":"The model gpt-5.5 does not exist"}}`, http.StatusNotFound},
+		{"empty failed shell", `{"response":{"status":"failed","error":null}}`, http.StatusBadRequest},
+	} {
+		t.Run(failure.name, func(t *testing.T) {
+			c := newOpenAICompactFallbackTestContext(t, "/v1/responses/compact")
+			body := []byte(`{"model":"gpt-5.5","input":[]}`)
+			account := &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{
+				"compact_model_mapping": map[string]any{"gpt-5.5": "account-compact"},
+			}}
+			account.SetUpstreamModelMetadataSnapshot(UpstreamModelMetadataSnapshot{Models: map[string]UpstreamModelMetadata{
+				"account-compact":  {CodexToolCapabilities: map[string]json.RawMessage{"use_responses_lite": json.RawMessage("false")}},
+				"manifest-compact": {CodexToolCapabilities: map[string]json.RawMessage{"use_responses_lite": json.RawMessage("true")}},
+			}})
+			state := newOpenAICompactFallbackState()
+			retryBody, fallbackModel, retry := svc.prepareOpenAICompactFallbackRetryWithState(
+				c, context.Background(), account, "gpt-5.5", body, failure.status, "", []byte(failure.payload), state,
+			)
+			require.True(t, retry)
+			require.Equal(t, "account-compact", fallbackModel, "ordinary fallback preserves compact mapping precedence, without requiring Lite support")
+			require.Equal(t, "account-compact", gjson.GetBytes(retryBody, "model").String())
+			_, _, retry = svc.prepareOpenAICompactFallbackRetryWithState(
+				c, context.Background(), account, "gpt-5.5", retryBody, failure.status, "", []byte(failure.payload), state,
+			)
+			require.False(t, retry, "ordinary errors must not expand into the Lite candidate chain")
+		})
+	}
 }
 
 func TestOpenAICompactFallbackCandidatesUseCapabilityEvidenceAndDeduplicate(t *testing.T) {
