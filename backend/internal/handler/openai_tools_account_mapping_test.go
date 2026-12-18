@@ -25,6 +25,38 @@ func TestOpenAIToolRoutingUsesAccountMappedModelAdvancedScheduler(t *testing.T) 
 	testOpenAIToolRoutingUsesAccountMappedModel(t)
 }
 
+func TestOpenAIResponsesRequestRequiresResponsesForAdditionalTools(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"function", `{"input":[{"type":"additional_tools","tools":[{"type":"function","name":"lookup"}]}]}`, true},
+		{"string_shorthand", `{"input":["hello",{"type":"additional_tools","tools":["exec"]}]}`, true},
+		{"empty_top_level", `{"tools":[],"functions":[],"input":[{"type":"additional_tools","tools":[{"type":"function","name":"lookup"}]}]}`, true},
+		{"empty", `{"input":[{"type":"additional_tools","tools":[]}]}`, false},
+		{"null", `{"input":[{"type":"additional_tools","tools":null}]}`, false},
+		{"missing", `{"input":[{"type":"additional_tools"}]}`, false},
+		{"non_additional_item", `{"input":[{"type":"message","tools":[{"type":"function","name":"lookup"}]}]}`, false},
+		{"string_tools", `{"input":[{"type":"additional_tools","tools":"not-an-array"}]}`, false},
+		{"object_tools", `{"input":[{"type":"additional_tools","tools":{"type":"function","name":"lookup"}}]}`, false},
+		{"invalid_tool", `{"input":[{"type":"additional_tools","tools":[123]}]}`, false},
+		{"invalid_after_valid", `{"input":[{"type":"additional_tools","tools":[{"type":"function","name":"lookup"}]},{"type":"additional_tools","tools":false}]}`, false},
+		{"string_input", `{"tools":[],"functions":[],"input":"additional_tools"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, openAIResponsesRequestRequiresResponsesForToolCalls("gpt-6.1-sol", service.PlatformOpenAI, []byte(tc.body)))
+			require.False(t, openAIResponsesRequestRequiresResponsesForToolCalls("gpt-5.4", service.PlatformOpenAI, []byte(tc.body)))
+			require.False(t, openAIResponsesRequestRequiresResponsesForToolCalls("gpt-6.1-sol", service.PlatformGrok, []byte(tc.body)))
+		})
+	}
+}
+
+func TestOpenAIChatToolCompatibilityIgnoresResponsesInput(t *testing.T) {
+	body := []byte(`{"model":"gpt-6.1-sol","messages":[{"role":"user","content":"hello"}],"input":[{"type":"additional_tools","tools":[{"type":"function","name":"lookup"}]}]}`)
+	require.False(t, openAIRequestRequiresResponsesForToolCalls("gpt-6.1-sol", service.PlatformOpenAI, body))
+}
+
 func testOpenAIToolRoutingUsesAccountMappedModel(t *testing.T) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)

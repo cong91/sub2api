@@ -20,6 +20,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
@@ -344,6 +345,23 @@ func openAIRequestRequiresResponsesForToolCalls(model, platform string, body []b
 	}
 	return len(gjson.GetBytes(body, "tools").Array()) > 0 ||
 		len(gjson.GetBytes(body, "functions").Array()) > 0
+}
+
+func openAIResponsesRequestRequiresResponsesForToolCalls(model, platform string, body []byte) bool {
+	if openAIRequestRequiresResponsesForToolCalls(model, platform, body) {
+		return true
+	}
+	if platform != service.PlatformOpenAI || !openai.RequiresResponsesForToolCalls(model) {
+		return false
+	}
+	input := gjson.GetBytes(body, "input")
+	if !input.IsArray() {
+		return false
+	}
+	// Match the Responses fallback's additional_tools resolution. Leave malformed
+	// declarations to forwarding validation rather than treating them as failover.
+	tools, err := apicompat.EffectiveResponsesTools(&apicompat.ResponsesRequest{Input: json.RawMessage(input.Raw)})
+	return err == nil && len(tools) > 0
 }
 
 func allowOpenAICompatibleMessagesDispatch(c *gin.Context, apiKey *service.APIKey) bool {
@@ -764,8 +782,8 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	// 仅对 OpenAI 平台生效：Grok 生图走独立的 forwardGrokResponses 路径，不应被过滤。
 	// 复用前置权限与并发阶段在未修改 body 上确认的显式生图意图，避免大 tools 请求重复扫描。
 	// 该判断已排除 Codex 被动 image_gen namespace，避免 CC-only 账号被误过滤（#4476）。
-	// Tool compatibility depends on the account-mapped model and is enforced by
-	// the forwarding service's local failover guard, not this global prefilter.
+	// Tool compatibility depends on the account-mapped model and is checked
+	// per attempt before slot waiting, not through this global prefilter.
 	needsResponses := nativeV2 || legacyCompact
 	requiredCapability := openAIResponsesRequiredCapabilityForRequest(imageIntent, needsResponses, requestPlatform)
 	requiredTransport := service.OpenAIUpstreamTransportAny
@@ -1020,6 +1038,36 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				selectionCtx = retryCtx
 				continue
 			}
+		}
+
+		// Resolve the same channel-then-account model that Forward will use before
+		// entering a sticky WaitPlan. Local incompatibility must release any slot
+		// already held by the selector and use the normal account-switch budget.
+		upstreamModel := forwardModel
+		if isPoolAttempt {
+			upstreamModel = openAIChannelForwardModel(attemptPolicy.Mapping, reqModel)
+		}
+		upstreamModel = account.GetMappedModel(upstreamModel)
+		if !account.SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilityResponses) &&
+			openAIResponsesRequestRequiresResponsesForToolCalls(upstreamModel, account.Platform, poolPolicyBody) {
+			releaseCompositePoolSelection(selection)
+			streamStarted = streamStarted || c.Writer.Written()
+			failedAccountIDs[account.ID] = struct{}{}
+			lastFailoverErr = &service.UpstreamFailoverError{
+				StatusCode:        http.StatusBadRequest,
+				Stage:             service.GatewayFailureStageRequestCompatibility,
+				Scope:             service.GatewayFailureScopeRequest,
+				Reason:            service.OpenAIResponsesToolsUnsupportedReason,
+				NextAccountAction: service.NextAccountRetry,
+				ClientStatusCode:  http.StatusBadRequest,
+				ClientMessage:     upstreamModel + " requires Responses for tool calls; this account only supports Chat Completions",
+			}
+			if switchCount >= maxAccountSwitches {
+				h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
+				return
+			}
+			switchCount++
+			continue
 		}
 
 		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlot(c, apiKey.GroupID, sessionHash, selection, reqStream, &streamStarted, reqLog)
