@@ -348,19 +348,16 @@ func openAIRequestRequiresResponsesForToolCalls(model, platform string, body []b
 }
 
 func openAIResponsesRequestRequiresResponsesForToolCalls(model, platform string, body []byte) bool {
-	if openAIRequestRequiresResponsesForToolCalls(model, platform, body) {
-		return true
-	}
 	if platform != service.PlatformOpenAI || !openai.RequiresResponsesForToolCalls(model) {
 		return false
 	}
-	input := gjson.GetBytes(body, "input")
-	if !input.IsArray() {
+	// Match the fallback's full request decoding and effective tool resolution.
+	// Malformed requests remain the forwarding path's validation responsibility.
+	var req apicompat.ResponsesRequest
+	if err := json.Unmarshal(body, &req); err != nil {
 		return false
 	}
-	// Match the Responses fallback's additional_tools resolution. Leave malformed
-	// declarations to forwarding validation rather than treating them as failover.
-	tools, err := apicompat.EffectiveResponsesTools(&apicompat.ResponsesRequest{Input: json.RawMessage(input.Raw)})
+	tools, err := apicompat.EffectiveResponsesTools(&req)
 	return err == nil && len(tools) > 0
 }
 

@@ -43,6 +43,18 @@ func TestOpenAIResponsesRequestRequiresResponsesForAdditionalTools(t *testing.T)
 		{"invalid_tool", `{"input":[{"type":"additional_tools","tools":[123]}]}`, false},
 		{"invalid_after_valid", `{"input":[{"type":"additional_tools","tools":[{"type":"function","name":"lookup"}]},{"type":"additional_tools","tools":false}]}`, false},
 		{"string_input", `{"tools":[],"functions":[],"input":"additional_tools"}`, false},
+		{"legacy_functions_ignored", `{"functions":[{"name":"lookup"}],"input":"hello"}`, false},
+		{"top_level_tool", `{"tools":[{"type":"function","name":"lookup"}],"input":"hello"}`, true},
+		{"top_level_string_shorthand", `{"tools":["exec"],"input":"hello"}`, true},
+		{"top_level_invalid_number", `{"tools":[123],"input":"hello"}`, false},
+		{"top_level_invalid_name", `{"tools":[{"type":"function","name":123}],"input":"hello"}`, false},
+		{"invalid_tools_with_additional", `{"tools":"bad","input":[{"type":"additional_tools","tools":["exec"]}]}`, false},
+		{"valid_tools_with_invalid_additional", `{"tools":[{"type":"function","name":"lookup"}],"input":[{"type":"additional_tools","tools":false}]}`, false},
+		{"valid_tools_with_invalid_item", `{"tools":[{"type":"function","name":"lookup"}],"input":[{"type":123}]}`, false},
+		{"valid_tools_with_invalid_stream", `{"tools":[{"type":"function","name":"lookup"}],"stream":"false","input":"hello"}`, false},
+		{"functions_and_additional", `{"functions":[{"name":"unused"}],"input":[{"type":"additional_tools","tools":["exec"]}]}`, true},
+		{"ignored_message_tools", `{"tools":["exec"],"input":[{"type":"message","tools":"bad"}]}`, true},
+		{"conflicting_discovery", `{"tools":[{"type":"tool_search"},{"type":"function","name":"inspect","parameters":{"type":"object"}}],"input":[{"type":"tool_search_output","status":"completed","tools":[{"type":"function","name":"inspect","parameters":{"type":"string"}}]}]}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(t, tc.want, openAIResponsesRequestRequiresResponsesForToolCalls("gpt-6.1-sol", service.PlatformOpenAI, []byte(tc.body)))
