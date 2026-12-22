@@ -98,6 +98,20 @@ func (s *OpenAIGatewayService) forwardAsRawChatCompletionsWithStartTime(
 	}
 	if openai.RequiresResponsesForToolCalls(upstreamModel) && (len(gjson.GetBytes(body, "tools").Array()) > 0 || len(gjson.GetBytes(body, "functions").Array()) > 0) {
 		err := fmt.Errorf("%s requires Responses for tool calls; this account only supports Chat Completions", normalizeKnownOpenAICodexModel(upstreamModel))
+		// Only managed OpenAI requests can retry another account. The decision
+		// uses the selected account's mapped model and does not alter its health
+		// or its account-wide endpoint capability.
+		if account.Platform == PlatformOpenAI && s.accountRepo != nil {
+			return nil, &UpstreamFailoverError{
+				StatusCode:        http.StatusBadRequest,
+				Stage:             GatewayFailureStageRequestCompatibility,
+				Scope:             GatewayFailureScopeRequest,
+				Reason:            OpenAIResponsesToolsUnsupportedReason,
+				NextAccountAction: NextAccountRetry,
+				ClientStatusCode:  http.StatusBadRequest,
+				ClientMessage:     err.Error(),
+			}
+		}
 		writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, err
 	}

@@ -434,6 +434,12 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 						)
 						return
 					}
+					if failoverErr.Reason == service.OpenAIResponsesToolsUnsupportedReason && c.Writer.Written() {
+						// A committed stream cannot be replayed safely, even when this
+						// compatibility check itself did not write any bytes.
+						h.handleFailoverExhausted(c, failoverErr, true)
+						return
+					}
 					if service.OpenAICompactKeepaliveAdjustedWrittenSize(c) != writerSizeBeforeForward {
 						h.gatewayService.ObserveOpenAIAccountHealthFailure(c.Request.Context(), account, err)
 						h.handleFailoverExhausted(c, failoverErr, true)
@@ -475,14 +481,18 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 					}
 					h.gatewayService.RecordOpenAIAccountSwitch()
 					failedAccountIDs[account.ID] = struct{}{}
-					lastFailoverErr = failoverErr
+					if lastFailoverErr == nil ||
+						lastFailoverErr.Stage == service.GatewayFailureStageRequestCompatibility ||
+						failoverErr.Stage != service.GatewayFailureStageRequestCompatibility {
+						lastFailoverErr = failoverErr
+					}
 					if switchCount >= maxAccountSwitches {
-						h.handleFailoverExhausted(c, failoverErr, streamStarted)
+						h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
 						return
 					}
 					switchCount++
 					if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr, switchCount, &oauth429FailoverState) {
-						h.handleFailoverExhausted(c, failoverErr, streamStarted)
+						h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
 						return
 					}
 					switchFields := appendUpstreamRetryAfterField([]zap.Field{

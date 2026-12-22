@@ -220,6 +220,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		fs = NewFailoverState(h.maxAccountSwitchesGemini, false)
 	}
 	var lastPolicyFailure compositePoolAttemptPolicyFailure
+	var lastCompatibilityErr *service.UpstreamFailoverError
 	schedAPIKey := apiKey
 	schedChannelMapping := channelMapping
 	schedReqModel := reqModel
@@ -256,7 +257,12 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 				h.chatCompletionsErrorResponse(c, cls.Status, cls.ErrType, cls.Message)
 				return
 			}
-			action := fs.HandleSelectionExhausted(c.Request.Context())
+			// A local incompatibility cannot recover on backoff. Do not clear its
+			// request-only exclusion via the shared upstream-503 retry path.
+			action := FailoverExhausted
+			if lastCompatibilityErr == nil {
+				action = fs.HandleSelectionExhausted(c.Request.Context())
+			}
 			switch action {
 			case FailoverContinue:
 				continue
@@ -266,6 +272,8 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			default:
 				if fs.LastFailoverErr != nil {
 					h.handleCCFailoverExhausted(c, fs.LastFailoverErr, streamStarted)
+				} else if lastCompatibilityErr != nil {
+					h.handleCCFailoverExhausted(c, lastCompatibilityErr, streamStarted)
 				} else if lastPolicyFailure.denied() {
 					streamAwareWrite := func(cc *gin.Context, status int, code, message string) {
 						if streamStarted {
@@ -575,6 +583,28 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		if err != nil {
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
+				if failoverErr.Stage == service.GatewayFailureStageRequestCompatibility {
+					// This attempt did not contact upstream. Any earlier committed
+					// output (including headers/keepalives) still prohibits replay.
+					if failoverClientGone(c) || c.Writer.Written() {
+						return
+					}
+					lastCompatibilityErr = failoverErr
+					fs.FailedAccountIDs[account.ID] = struct{}{}
+					h.gatewayService.ReleaseAccountSession(context.Background(), account, selectionSessionHash)
+					// Keep local rejection separate from real upstream failures and
+					// account-health handling, while honoring the same switch budget.
+					if !failoverErr.ShouldRetryNextAccount() || fs.SwitchCount >= fs.MaxSwitches {
+						lastErr := fs.LastFailoverErr
+						if lastErr == nil {
+							lastErr = lastCompatibilityErr
+						}
+						h.handleCCFailoverExhausted(c, lastErr, streamStarted)
+						return
+					}
+					fs.SwitchCount++
+					continue
+				}
 				if service.OpenAICompactKeepaliveAdjustedWrittenSize(c) != writerSizeBeforeForward {
 					h.handleCCFailoverExhausted(c, failoverErr, true)
 					return
@@ -665,6 +695,14 @@ func (h *GatewayHandler) handleCCFailoverExhausted(c *gin.Context, lastErr *serv
 			return
 		}
 		h.chatCompletionsErrorResponse(c, status, errType, message)
+	}
+	if lastErr != nil && lastErr.Stage == service.GatewayFailureStageRequestCompatibility {
+		status := lastErr.ClientStatusCode
+		if status <= 0 {
+			status = http.StatusBadRequest
+		}
+		writeError(status, "invalid_request_error", lastErr.ClientMessage)
+		return
 	}
 	if lastErr != nil {
 		applyRateLimitRetryAfter(c, lastErr, h.cfg)
