@@ -175,7 +175,7 @@
         </div>
 
         <!-- Device Code Search -->
-        <div class="w-full sm:w-auto sm:min-w-[200px]">
+        <div v-if="mode !== 'cleanup'" class="w-full sm:w-auto sm:min-w-[200px]">
           <label class="input-label">{{ t('admin.usage.deviceCode') }}</label>
           <input
             v-model="filters.device_code"

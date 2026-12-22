@@ -767,7 +767,7 @@ func newVideoRouteHarness(t *testing.T, bridgeEnabled bool, groupPlatform string
 	}
 
 	router := gin.New()
-	router.Use(handler.OpsErrorLoggerMiddleware(nil))
+	router.Use(handler.OpsErrorLoggerMiddleware(nil, nil))
 	RegisterGatewayRoutes(
 		router,
 		handlers,

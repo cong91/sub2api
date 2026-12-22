@@ -35,12 +35,13 @@ async function openDialog(filters: AdminUsageQueryParams = {}) {
 }
 
 describe('cleanup filters', () => {
-  const listOnly = { native_compaction_v2: true, billing_mode: 'image', upstream_model_mismatch: false }
+  const listOnly = { native_compaction_v2: true, billing_mode: 'image', upstream_model_mismatch: false, device_code: 'test-device' }
 
   it('keeps list-only filters available on the usage list', () => {
     const wrapper = mount(UsageFilters, {
       props: { modelValue: { ...listOnly }, startDate: '2026-09-01', endDate: '2026-09-02', exporting: false }
     })
+    expect(wrapper.get<HTMLInputElement>('input[placeholder="admin.usage.searchDeviceCodePlaceholder"]').element.value).toBe(listOnly.device_code)
     const choices = wrapper.findAll('button[aria-haspopup]').map(button => button.text())
     expect(choices).toEqual(expect.arrayContaining([
       'usage.compactionOnly', 'admin.usage.billingModeImage', 'admin.usage.upstreamModelMatchedOnly'

@@ -3,9 +3,11 @@
 package service
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -57,7 +59,7 @@ func requireOpenAIBodyReadFailover(
 	return failoverErr
 }
 
-func TestOpenAIMessagesStream_PreOutputReadErrorDoesNotFailOverInSyncAndAsyncReaders(t *testing.T) {
+func TestOpenAIMessagesStream_PreOutputReadErrorFailsOverInSyncAndAsyncReaders(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	tests := []struct {
@@ -70,42 +72,93 @@ func TestOpenAIMessagesStream_PreOutputReadErrorDoesNotFailOverInSyncAndAsyncRea
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c, _ := newOpenAIBodyReadTestContext(http.MethodPost, "/v1/messages", nil)
-			account := rawChatCompletionsTestAccount()
-			requestID := "rid_messages_" + strings.ReplaceAll(tt.name, " ", "_")
-			resp := &http.Response{
-				StatusCode: http.StatusOK,
-				Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "X-Request-Id": []string{requestID}},
-				Body:       &errTailReader{err: errors.New(upstreamReadFailureDetail)},
+			for _, prelude := range []struct {
+				name string
+				data string
+			}{
+				{name: "before first event"},
+				{name: "held message start", data: preContentCreatedFrame},
+			} {
+				t.Run(prelude.name, func(t *testing.T) {
+					c, rec := newOpenAIBodyReadTestContext(http.MethodPost, "/v1/messages", nil)
+					account := rawChatCompletionsTestAccount()
+					requestID := "rid_messages_" + strings.ReplaceAll(tt.name+"_"+prelude.name, " ", "_")
+					resp := &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "X-Request-Id": []string{requestID}},
+						Body:       &errTailReader{data: []byte(prelude.data), err: errors.New(upstreamReadFailureDetail)},
+					}
+					svc := &OpenAIGatewayService{cfg: &config.Config{Gateway: tt.gateway}}
+
+					_, err := svc.handleAnthropicStreamingResponse(resp, c, account, "gpt-5.4", "gpt-5.4", "gpt-5.4", time.Now())
+
+					requireOpenAIBodyReadFailover(t, c, err, account, requestID)
+					require.Empty(t, rec.Body.String(), "a held prelude must not leak into the next attempt")
+					require.Empty(t, rec.Header().Get("X-Request-Id"), "failed-attempt headers must stay private")
+				})
 			}
-			svc := &OpenAIGatewayService{cfg: &config.Config{Gateway: tt.gateway}}
-
-			_, err := svc.handleAnthropicStreamingResponse(resp, c, account, "gpt-5.4", "gpt-5.4", "gpt-5.4", time.Now())
-
-			require.Error(t, err)
-			var failoverErr *UpstreamFailoverError
-			require.NotErrorAs(t, err, &failoverErr)
-			require.False(t, c.Writer.Written(), "an error before any upstream event leaves no message_start to release")
 		})
 	}
 }
 
-func TestOpenAIMessagesStream_CancellationDoesNotFailOver(t *testing.T) {
+func TestOpenAIMessagesStream_IneligibleReadErrorsDoNotFailOver(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
-	c, _ := newOpenAIBodyReadTestContext(http.MethodPost, "/v1/messages", nil)
-	resp := &http.Response{
-		StatusCode: http.StatusOK,
-		Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "X-Request-Id": []string{"rid_messages_cancel"}},
-		Body:       &errTailReader{err: context.Canceled},
+	for _, reader := range []struct {
+		name      string
+		keepalive int
+	}{
+		{name: "synchronous scanner"},
+		{name: "asynchronous scanner", keepalive: 60},
+	} {
+		t.Run(reader.name, func(t *testing.T) {
+			for _, tt := range []struct {
+				name string
+				err  error
+				want error
+			}{
+				{name: "canceled", err: context.Canceled, want: context.Canceled},
+				{name: "deadline", err: context.DeadlineExceeded, want: context.DeadlineExceeded},
+				{name: "wrapped line limit", err: fmt.Errorf("SSE event limit: %w", bufio.ErrTooLong), want: bufio.ErrTooLong},
+				{name: "body limit", err: ErrUpstreamResponseBodyTooLarge, want: ErrUpstreamResponseBodyTooLarge},
+			} {
+				t.Run(tt.name, func(t *testing.T) {
+					for _, prelude := range []struct {
+						name string
+						data string
+					}{
+						{name: "before first event"},
+						{name: "held message start", data: preContentCreatedFrame},
+					} {
+						t.Run(prelude.name, func(t *testing.T) {
+							c, rec := newOpenAIBodyReadTestContext(http.MethodPost, "/v1/messages", nil)
+							resp := &http.Response{
+								StatusCode: http.StatusOK,
+								Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "X-Request-Id": []string{"rid_messages_ineligible"}},
+								Body:       &errTailReader{data: []byte(prelude.data), err: tt.err},
+							}
+							cfg := rawChatCompletionsTestConfig()
+							cfg.Gateway.StreamKeepaliveInterval = reader.keepalive
+							svc := &OpenAIGatewayService{cfg: cfg}
+
+							_, err := svc.handleAnthropicStreamingResponse(resp, c, rawChatCompletionsTestAccount(), "gpt-5.4", "gpt-5.4", "gpt-5.4", time.Now())
+
+							require.ErrorIs(t, err, tt.want)
+							var failoverErr *UpstreamFailoverError
+							require.NotErrorAs(t, err, &failoverErr)
+							if prelude.data == "" {
+								require.Empty(t, rec.Body.String())
+								require.False(t, c.Writer.Written())
+							} else {
+								require.Contains(t, rec.Body.String(), "event: message_start", "ineligible errors retain the existing prelude-release behavior")
+								require.True(t, c.Writer.Written())
+							}
+						})
+					}
+				})
+			}
+		})
 	}
-	svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig()}
-
-	_, err := svc.handleAnthropicStreamingResponse(resp, c, rawChatCompletionsTestAccount(), "gpt-5.4", "gpt-5.4", "gpt-5.4", time.Now())
-
-	require.ErrorIs(t, err, context.Canceled)
-	var failoverErr *UpstreamFailoverError
-	require.NotErrorAs(t, err, &failoverErr)
 }
 
 func TestOpenAIMessagesStream_PostOutputReadErrorDoesNotReplay(t *testing.T) {
