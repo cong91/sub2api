@@ -467,7 +467,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			responseHeadersBeforeStream := c.Writer.Header().Clone()
 			result, handleErr := s.handleStreamingResponsePassthrough(ctx, resp, c, account, startTime, reqModel, actualModel)
 			if handleErr != nil {
-				if retryBody, fallbackModel, retry := s.applyOpenAIPassthroughCompactFallbackFromSignalWithState(
+				if retryBody, _, retry := s.applyOpenAIPassthroughCompactFallbackFromSignalWithState(
 					c, ctx, account, requestedModel, body, handleErr, false, resp, compactModelFallbackState,
 				); retry {
 					// Synchronize with keepalive writes before restoring only headers
@@ -476,7 +476,6 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 						restoreGatewayResponseHeaders(c, responseHeadersBeforeStream)
 					}
 					body = retryBody
-					upstreamPassthroughModel = fallbackModel
 					continue
 				}
 				if signal, ok := asOpenAICompactFallbackSignal(handleErr); ok {
@@ -498,11 +497,10 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		} else {
 			result, handleErr := s.handleNonStreamingResponsePassthrough(ctx, resp, c, account, reqModel, actualModel)
 			if handleErr != nil {
-				if retryBody, fallbackModel, retry := s.applyOpenAIPassthroughCompactFallbackFromSignalWithState(
+				if retryBody, _, retry := s.applyOpenAIPassthroughCompactFallbackFromSignalWithState(
 					c, ctx, account, requestedModel, body, handleErr, false, resp, compactModelFallbackState,
 				); retry {
 					body = retryBody
-					upstreamPassthroughModel = fallbackModel
 					continue
 				}
 				if signal, ok := asOpenAICompactFallbackSignal(handleErr); ok {
