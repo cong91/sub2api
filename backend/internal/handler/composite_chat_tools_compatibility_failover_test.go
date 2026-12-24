@@ -18,7 +18,7 @@ import (
 
 // Keep the actual composite selector, dispatch, model mapping and converters;
 // only the scheduler/repository, concurrency cache and transport are fixtures.
-func newCompositeChatToolsHarness(t *testing.T, accounts []*service.Account) (*compositePoolMessagesHarness, *grokCredentialHandlerRepo, *[]int64) {
+func newCompositeChatToolsHarness(t *testing.T, accounts []*service.Account, onSelect ...func(int64)) (*compositePoolMessagesHarness, *grokCredentialHandlerRepo, *[]int64) {
 	t.Helper()
 	h := newCompositePoolMessagesHarness(t, accounts)
 	repo := &grokCredentialHandlerRepo{}
@@ -37,6 +37,9 @@ func newCompositeChatToolsHarness(t *testing.T, accounts []*service.Account) (*c
 		},
 		acquireAccountSlotFn: func(_ context.Context, id int64, _ int, _ string) (bool, error) {
 			*selected = append(*selected, id)
+			for _, hook := range onSelect {
+				hook(id)
+			}
 			return true, nil
 		},
 	}
@@ -205,10 +208,14 @@ func TestCompositeChatToolsCompatibility_PreservesRealUpstreamFailure(t *testing
 
 func TestCompositeChatToolsCompatibility_CommittedOutputNeverReselects(t *testing.T) {
 	for _, stream := range []bool{false, true} {
-		for _, tc := range []struct{ name, prefix string }{
-			{name: "headers_only"},
-			{name: "keepalive", prefix: ": keepalive\n\n"},
-			{name: "semantic_output", prefix: "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n"},
+		for _, tc := range []struct{ name, contentType, prefix string }{
+			{name: "headers_only", contentType: "text/event-stream"},
+			{name: "json_headers_only", contentType: "application/json"},
+			{name: "untyped_headers_only"},
+			{name: "keepalive", contentType: "text/event-stream", prefix: ": keepalive\n\n"},
+			{name: "semantic_output", contentType: "text/event-stream", prefix: "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n"},
+			{name: "sse_error_already_written", contentType: "text/event-stream", prefix: "data: {\"error\":{\"type\":\"server_error\",\"message\":\"already failed\"}}\n\n"},
+			{name: "json_error_already_written", contentType: "application/json", prefix: `{"error":{"type":"server_error","message":"already failed"}}`},
 		} {
 			t.Run(fmt.Sprintf("stream=%t/%s", stream, tc.name), func(t *testing.T) {
 				h, repo, selected := newCompositeChatToolsHarness(t, []*service.Account{
@@ -218,7 +225,9 @@ func TestCompositeChatToolsCompatibility_CommittedOutputNeverReselects(t *testin
 				require.NoError(t, err)
 				h.gwUpstream.respond = func(compositePoolUpstreamCall, int) *http.Response { return compositeChatToolsAnthropicSuccess(t) }
 				c, rec := h.newRequest(t, "/v1/chat/completions", compositeChatToolsBody(stream), service.PlatformOpenAI, service.PlatformAnthropic)
-				c.Header("Content-Type", "text/event-stream")
+				if tc.contentType != "" {
+					c.Header("Content-Type", tc.contentType)
+				}
 				if tc.prefix != "" {
 					_, err := c.Writer.WriteString(tc.prefix)
 					require.NoError(t, err)
@@ -234,9 +243,115 @@ func TestCompositeChatToolsCompatibility_CommittedOutputNeverReselects(t *testin
 				require.Empty(t, h.usageRepo.snapshot())
 				require.Equal(t, http.StatusOK, rec.Code)
 				require.Equal(t, tc.prefix, rec.Body.String(), "do not append a second response or a JSON 400 after commitment")
+				require.Equal(t, tc.contentType, rec.Result().Header.Get("Content-Type"))
 				assertCompositeChatToolsAccountsUnchanged(t, repo, before)
 			})
 		}
+	}
+}
+
+// Hold the real Responses reader until its keepalive commits the downstream
+// response, then fail upstream and select a locally incompatible account. A
+// compatible third account must never be selected after that local rejection.
+func TestCompositeChatToolsCompatibility_CommittedKeepalivePreservesUpstreamFailure(t *testing.T) {
+	for _, canceled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("canceled=%t", canceled), func(t *testing.T) {
+			first := compositeChatToolsAccount(48601, 0)
+			first.Extra["openai_responses_supported"] = true
+			var cancel context.CancelFunc
+			h, repo, selected := newCompositeChatToolsHarness(t, []*service.Account{
+				first, compositeChatToolsAccount(48602, 5), poolAnthropicAccount(48603, 41011, 10),
+			}, func(id int64) {
+				if canceled && id == 48602 {
+					cancel() // after selection, before the local compatibility check
+				}
+			})
+			h.handler.cfg.Gateway.StreamKeepaliveInterval = 1
+			before, err := json.Marshal(repo.accounts)
+			require.NoError(t, err)
+			committed := make(chan struct{})
+			h.openAIUpstream.respond = func(compositePoolUpstreamCall, int) *http.Response {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "Retry-After": []string{"17"}},
+					Body: &chatToolsCompatibilityAfterKeepaliveBody{
+						ReadCloser: io.NopCloser(strings.NewReader("event: error\ndata: " +
+							`{"type":"error","error":{"type":"rate_limit_error","code":"rate_limit_exceeded","message":"request rate exceeded","status":429}}` + "\n\n")),
+						committed: committed,
+					},
+				}
+			}
+			c, rec := h.newRequest(t, "/v1/chat/completions", compositeChatToolsBody(true), service.PlatformOpenAI, service.PlatformAnthropic)
+			ctx, cancelRequest := context.WithCancel(c.Request.Context())
+			cancel = cancelRequest
+			defer cancel()
+			c.Request = c.Request.WithContext(ctx)
+			c.Writer = &chatToolsCompatibilityKeepaliveWriter{ResponseWriter: c.Writer, committed: committed}
+
+			h.handler.ChatCompletions(c)
+
+			require.Equal(t, []int64{48601, 48602}, *selected, "ordinary keepalive failover may select account 2; local incompatibility must stop there")
+			calls := h.openAIUpstream.snapshot()
+			require.Len(t, calls, 1, "neither the incompatible account nor a third account may reach transport")
+			require.EqualValues(t, 48601, calls[0].AccountID)
+			require.Equal(t, "/v1/responses", calls[0].Path)
+			require.Equal(t, "gpt-6.1-sol", gjson.GetBytes(calls[0].Body, "model").String())
+			require.Empty(t, h.gwUpstream.snapshot())
+			require.Empty(t, h.usageRepo.snapshot())
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.Equal(t, "text/event-stream", rec.Result().Header.Get("Content-Type"))
+			body := rec.Body.String()
+			require.True(t, strings.HasPrefix(body, ":\n\n"), "the production stream must emit a keepalive before the upstream error: %q", body)
+			remainder := strings.TrimLeft(body, ":\n")
+			streamErr, hasStreamErr := service.GetOpsStreamError(c)
+			if canceled {
+				require.Empty(t, remainder, "client cancellation must win over compatibility and failover-exhaustion output")
+				require.False(t, hasStreamErr)
+			} else {
+				require.True(t, strings.HasPrefix(remainder, "data: "), "a committed keepalive must end with a framed error: %q", body)
+				payload := strings.TrimSuffix(strings.TrimPrefix(remainder, "data: "), "\n\n")
+				require.True(t, json.Valid([]byte(payload)), "exactly one complete SSE error is required: %q", remainder)
+				require.Equal(t, "error", gjson.Get(payload, "type").String())
+				require.Equal(t, "server_error", gjson.Get(payload, "error.type").String())
+				require.Equal(t, "All available accounts exhausted", gjson.Get(payload, "error.message").String(), "preserve the composite upstream-failure contract, not the later compatibility 400")
+				require.True(t, hasStreamErr)
+				require.Equal(t, http.StatusTooManyRequests, streamErr.IntendedStatus)
+			}
+			require.NotContains(t, body, "requires Responses")
+			require.NotContains(t, body, "invalid_request_error")
+			require.NotContains(t, body, "lookup")
+			requireNoBareJSONLine(t, body)
+			status, ok := c.Get(service.OpsUpstreamStatusCodeKey)
+			require.True(t, ok)
+			require.Equal(t, http.StatusTooManyRequests, status)
+			assertCompositeChatToolsAccountsUnchanged(t, repo, before)
+		})
+	}
+}
+
+func TestCompositeChatToolsCompatibility_LoneIncompatibilityReturnsClientError(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
+			h, repo, selected := newCompositeChatToolsHarness(t, []*service.Account{compositeChatToolsAccount(48701, 0)})
+			before, err := json.Marshal(repo.accounts)
+			require.NoError(t, err)
+			c, rec := h.newRequest(t, "/v1/chat/completions", compositeChatToolsBody(stream), service.PlatformOpenAI, service.PlatformAnthropic)
+
+			h.handler.ChatCompletions(c)
+
+			require.Equal(t, []int64{48701}, *selected)
+			require.Equal(t, http.StatusBadRequest, rec.Code)
+			require.True(t, json.Valid(rec.Body.Bytes()))
+			require.Equal(t, "application/json; charset=utf-8", rec.Result().Header.Get("Content-Type"))
+			require.Equal(t, "invalid_request_error", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
+			require.Contains(t, gjson.GetBytes(rec.Body.Bytes(), "error.message").String(), "gpt-6.1-sol requires Responses")
+			require.Empty(t, h.openAIUpstream.snapshot())
+			require.Empty(t, h.gwUpstream.snapshot())
+			require.Empty(t, h.usageRepo.snapshot())
+			_, hasUpstreamError := c.Get(service.OpsUpstreamStatusCodeKey)
+			require.False(t, hasUpstreamError)
+			assertCompositeChatToolsAccountsUnchanged(t, repo, before)
+		})
 	}
 }
 

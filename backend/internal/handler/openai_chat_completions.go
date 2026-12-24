@@ -436,7 +436,11 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 					}
 					if failoverErr.Reason == service.OpenAIResponsesToolsUnsupportedReason && c.Writer.Written() {
 						// A committed stream cannot be replayed safely, even when this
-						// compatibility check itself did not write any bytes.
+						// compatibility check itself did not write any bytes. Preserve
+						// a prior upstream failure over this local incompatibility.
+						if lastFailoverErr != nil && lastFailoverErr.Stage != service.GatewayFailureStageRequestCompatibility {
+							failoverErr = lastFailoverErr
+						}
 						h.handleFailoverExhausted(c, failoverErr, true)
 						return
 					}

@@ -586,7 +586,17 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 				if failoverErr.Stage == service.GatewayFailureStageRequestCompatibility {
 					// This attempt did not contact upstream. Any earlier committed
 					// output (including headers/keepalives) still prohibits replay.
-					if failoverClientGone(c) || c.Writer.Written() {
+					if failoverClientGone(c) {
+						return
+					}
+					if c.Writer.Written() {
+						lastErr := fs.LastFailoverErr
+						if lastErr == nil {
+							lastErr = failoverErr
+						}
+						// Finalize only a tracked keepalive-only stream; committed
+						// headers or semantic output must not get a second response.
+						h.handleCCFailoverExhausted(c, lastErr, true)
 						return
 					}
 					lastCompatibilityErr = failoverErr

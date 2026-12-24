@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -281,6 +282,96 @@ func TestOpenAIChatToolsCompatibilityFailover_CompatibleMappedRequests(t *testin
 			assertChatToolsCompatibilityNoPenalty(t, c, repo, before)
 		})
 	}
+}
+
+// Observe the production Chat stream's keepalive rather than manufacturing
+// writer accounting: the upstream error is released only after that write.
+type chatToolsCompatibilityKeepaliveWriter struct {
+	gin.ResponseWriter
+	once      sync.Once
+	committed chan struct{}
+}
+
+func (w *chatToolsCompatibilityKeepaliveWriter) Write(p []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(p)
+	if n == len(p) && string(p) == ":\n\n" {
+		w.once.Do(func() { close(w.committed) })
+	}
+	return n, err
+}
+
+type chatToolsCompatibilityAfterKeepaliveBody struct {
+	io.ReadCloser
+	committed <-chan struct{}
+}
+
+func (b *chatToolsCompatibilityAfterKeepaliveBody) Read(p []byte) (int, error) {
+	select {
+	case <-b.committed:
+		return b.ReadCloser.Read(p)
+	case <-time.After(10 * time.Second):
+		return 0, fmt.Errorf("upstream fixture timed out waiting for Chat keepalive")
+	}
+}
+
+func TestOpenAIChatToolsCompatibilityFailover_CommittedKeepalivePreservesUpstreamFailure(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	// Account 1 fails upstream after a real keepalive. Account 2 rejects tools
+	// locally; account 3 could succeed but must not be selected after that
+	// committed compatibility rejection.
+	accounts := solToolsTestAccounts(true, false, true)
+	before, err := json.Marshal(accounts)
+	require.NoError(t, err)
+	committed := make(chan struct{})
+	upstream := newAstraProCapturedUpstream(&http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "Retry-After": []string{"17"}},
+		Body: &chatToolsCompatibilityAfterKeepaliveBody{
+			ReadCloser: io.NopCloser(strings.NewReader("event: error\ndata: " +
+				`{"type":"error","error":{"type":"rate_limit_error","code":"rate_limit_exceeded","message":"request rate exceeded","status":429}}` + "\n\n")),
+			committed: committed,
+		},
+	}, chatToolsCompatibilitySuccess(true))
+	h, repo := newSolToolsFailoverHandler(t, accounts, upstream)
+	h.cfg.Gateway.StreamKeepaliveInterval = 1
+	c, rec := newChatToolsCompatibilityContext(t, chatToolsCompatibilityRequest(true))
+	c.Writer = &chatToolsCompatibilityKeepaliveWriter{ResponseWriter: c.Writer, committed: committed}
+
+	h.ChatCompletions(c)
+
+	urls, accountIDs, bodies := upstream.snapshot()
+	require.Equal(t, []int64{1}, accountIDs, "neither the local rejection nor the compatible third account may reach upstream")
+	require.Equal(t, []string{"https://upstream.example/v1/responses"}, urls)
+	require.Len(t, bodies, 1)
+	require.Equal(t, "gpt-6.1-sol", gjson.GetBytes(bodies[0], "model").String())
+	require.Equal(t, 2, repo.selectorCalls(), "ordinary upstream keepalive failover still selects account 2, but compatibility must stop there")
+	require.Equal(t, http.StatusOK, rec.Code, "the keepalive has already committed the HTTP status")
+	require.Equal(t, "text/event-stream", rec.Result().Header.Get("Content-Type"))
+	require.True(t, strings.HasPrefix(rec.Body.String(), ":\n\n"), "the real upstream reader must emit a keepalive before failing")
+	remainder := strings.TrimLeft(rec.Body.String(), ":\n")
+	require.True(t, strings.HasPrefix(remainder, "event: error\ndata: "), "must terminate with an SSE error: %q", remainder)
+	require.Equal(t, 1, strings.Count(remainder, "event: error\n"))
+	payload := strings.TrimSuffix(strings.TrimPrefix(remainder, "event: error\ndata: "), "\n\n")
+	require.True(t, json.Valid([]byte(payload)))
+	require.Equal(t, "rate_limit_error", gjson.Get(payload, "error.type").String(), "the genuine upstream 429 must win over the later local incompatibility")
+	require.Equal(t, "Upstream rate limit exceeded, please retry later", gjson.Get(payload, "error.message").String())
+	require.NotContains(t, rec.Body.String(), "invalid_request_error")
+	require.NotContains(t, rec.Body.String(), "requires Responses")
+	require.NotContains(t, rec.Body.String(), "lookup")
+	requireNoBareJSONLine(t, rec.Body.String())
+	status, ok := c.Get(service.OpsUpstreamStatusCodeKey)
+	require.True(t, ok)
+	require.Equal(t, http.StatusTooManyRequests, status, "ops must retain the real upstream failure")
+
+	repo.mu.Lock()
+	defer repo.mu.Unlock()
+	after, err := json.Marshal(repo.accounts)
+	require.NoError(t, err)
+	require.JSONEq(t, string(before), string(after), "local compatibility must not mutate account health, mapping or capabilities")
+	require.Empty(t, repo.setErrorIDs)
+	require.Empty(t, repo.setTempIDs)
+	require.Empty(t, repo.rateLimitIDs)
+	require.Empty(t, repo.updateExtraIDs)
 }
 
 func TestOpenAIChatToolsCompatibilityFailover_CommittedStreamNeverReselects(t *testing.T) {
